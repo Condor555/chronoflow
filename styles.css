@@ -1095,3 +1095,82 @@ dialog::backdrop { background: rgba(10, 23, 38, .58); }
   #today-screen .location-option svg { display: none; }
   #today-screen .hero-time { font-size: 2.9rem; }
 }
+
+
+/* Chrono Flow 3.4.3 — targeted mobile, keyboard and long-content hardening. */
+:where(.screen, .card, .details-card, .settings-disclosure-body, .dialog-heading,
+  .field-grid, .button-row, .row-actions, .invite-row, .member-row,
+  .calendar-inbox-item, .project-admin-row, .allocation-row, .person-row) > * {
+  min-width: 0;
+}
+
+:where(.calendar-inbox-copy, .invitation-status-row, .project-admin-copy,
+  .allocation-row-copy, .member-row, .invite-row, .field-hint, .supporting,
+  .shared-calendar-pane select, .shared-calendar-pane option) {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.row-actions,
+.button-row,
+.dialog-actions,
+.project-admin-row,
+.allocation-day-summary {
+  flex-wrap: wrap;
+}
+
+.row-actions > *,
+.button-row > * { max-width: 100%; }
+
+dialog,
+.allocation-dialog {
+  width: min(620px, calc(100dvw - max(24px, env(safe-area-inset-left)) - max(24px, env(safe-area-inset-right))));
+  max-width: calc(100dvw - max(24px, env(safe-area-inset-left)) - max(24px, env(safe-area-inset-right)));
+  max-height: calc(var(--visual-viewport-height, 100dvh) - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
+}
+
+#allocation-project-search,
+.allocation-dialog input,
+.allocation-dialog button { scroll-margin-bottom: 140px; }
+
+.summary-table-scroll,
+.annual-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.toast { align-items: flex-start; }
+.toast > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.toast-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 4px; }
+.settings-divider { margin: 20px 0; border: 0; border-top: 1px solid var(--line); }
+
+@media (max-width: 430px) {
+  .shared-calendar-pane .invite-row,
+  .shared-calendar-pane .member-row,
+  .shared-calendar-pane .card-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .shared-calendar-pane .row-actions,
+  .shared-calendar-pane .row-actions > button,
+  .button-row > .button,
+  .button-row > .file-button { width: 100%; }
+  .calendar-scope-tabs,
+  .shared-calendar-pane .segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .allocation-dialog { padding-right: 14px; padding-left: 14px; }
+  .allocation-dialog .dialog-actions { position: sticky; bottom: 0; padding-top: 10px; background: #fff; }
+}
+
+@media (max-width: 360px) {
+  .bottom-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .nav-item { min-width: 0; padding-right: 2px; padding-left: 2px; }
+  .nav-item span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .shared-calendar-pane .toolbar { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+}
+
+@media (max-width: 320px) {
+  main { padding-right: 9px; padding-left: 9px; }
+  #today-screen .location-choice { padding-right: 6px; padding-left: 6px; }
+  .settings-disclosure-body { padding-right: 10px; padding-left: 10px; }
+}

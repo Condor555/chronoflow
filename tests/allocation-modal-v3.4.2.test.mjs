@@ -8,7 +8,7 @@ import {
 
 const [app, worker] = await Promise.all([
   readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
-  readFile(new URL('../sw.v3.4.2.js', import.meta.url), 'utf8')
+  readFile(new URL('../sw.v3.4.3.js', import.meta.url), 'utf8')
 ]);
 
 const EXISTING = [{
@@ -67,7 +67,7 @@ test('la nuova registrazione aggiunge senza cancellare, la modifica esplicita so
   assert.match(app, /const next = editingExisting \? submitted : mergeCreatedAllocations\(existing, submitted\)/);
 });
 
-test('service worker 3.4.2 include la policy usata dal runtime', () => {
+test('service worker 3.4.3 include la policy usata dal runtime', () => {
   assert.match(worker, /allocation-dialog-policy\.mjs/);
-  assert.match(worker, /chrono-flow-v3\.4\.2-allocation-modal-reset/);
+  assert.match(worker, /chrono-flow-v3\.4\.3-hardening/);
 });

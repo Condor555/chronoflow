@@ -28,6 +28,9 @@ const esc = (value) => String(value ?? '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
 
+const cssAttr = (value) => String(value ?? '')
+  .replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+
 function monthGrid(year, month) {
   const { start, end } = monthRange(year, month);
   const days = enumerateDays(start, end);
@@ -107,6 +110,7 @@ export class CalendarSharingView {
     this.onClick = this.onClick.bind(this);
     this.onChange = this.onChange.bind(this);
     this.onSubmit = this.onSubmit.bind(this);
+    this.onKeyDown = this.onKeyDown.bind(this);
   }
 
   async init() {
@@ -114,6 +118,7 @@ export class CalendarSharingView {
     this.root.addEventListener('change', this.onChange);
     this.root.addEventListener('input', this.onChange);
     this.root.addEventListener('submit', this.onSubmit);
+    this.root.addEventListener('keydown', this.onKeyDown);
     await this.refresh();
   }
 
@@ -122,6 +127,7 @@ export class CalendarSharingView {
     this.root.removeEventListener('change', this.onChange);
     this.root.removeEventListener('input', this.onChange);
     this.root.removeEventListener('submit', this.onSubmit);
+    this.root.removeEventListener('keydown', this.onKeyDown);
   }
 
   async setSection(section) {
@@ -163,13 +169,38 @@ export class CalendarSharingView {
     return caught;
   }
 
+  focusLocator(element = document.activeElement) {
+    if (!element || !this.root.contains(element)) return null;
+    if (element.id) return `#${cssAttr(element.id)}`;
+    const attributes = [
+      'data-section', 'data-action', 'data-invite-response', 'data-id', 'data-revoke',
+      'data-cancel-invite', 'data-retry-invite', 'data-email', 'data-month', 'data-week',
+      'name', 'value'
+    ];
+    const selector = attributes
+      .filter((name) => element.hasAttribute?.(name))
+      .map((name) => `[${name}="${cssAttr(element.getAttribute(name))}"]`)
+      .join('');
+    return selector || null;
+  }
+
+  restoreFocus(locator) {
+    if (!locator) return;
+    const target = this.root.querySelector(locator)
+      || this.root.querySelector('[role="tab"][aria-selected="true"], [data-action="refresh"]');
+    target?.focus({ preventScroll: true });
+  }
+
   safeRender() {
+    const focusLocator = this.focusLocator();
     try {
       this.render();
+      this.restoreFocus(focusLocator);
       return true;
     } catch (error) {
       this.reportError(error, 'Calendar render');
       this.root.innerHTML = `<section class="empty-state" role="alert"><h1>Calendario non disponibile</h1><p>${esc(this.state.error)}</p><button data-action="refresh">Riprova</button></section>`;
+      this.restoreFocus(focusLocator);
       return false;
     }
   }
@@ -190,10 +221,18 @@ export class CalendarSharingView {
     const range = this.state.section === 'compare'
       ? weekRange(this.state.week)
       : monthRange(this.state.year, this.state.month);
-    await Promise.all(spaces.map(async (spaceId) => {
+    const settled = await Promise.allSettled(spaces.map(async (spaceId) => {
       const rows = normalizeCalendarRows(await this.service.getSharedCalendar(spaceId, range.start, range.end));
       this.state.entries.set(spaceId, new Map(rows.map((row) => [row.work_date, row])));
     }));
+    const rejected = settled.filter((result) => result.status === 'rejected');
+    if (rejected.length) {
+      rejected.forEach((result) => this.logger.warn('[Chrono Flow] calendario condiviso parziale', result.reason));
+      this.state.error = rejected.length === settled.length
+        ? 'Non è stato possibile caricare i calendari. Riprova.'
+        : 'Alcuni calendari non sono stati aggiornati. Gli altri restano disponibili.';
+      this.announce(this.state.error, rejected.length === settled.length ? 'error' : 'status');
+    }
     this.safeRender();
   }
 
@@ -226,7 +265,7 @@ export class CalendarSharingView {
         </div>
         ${s.busy ? '<p class="calendar-status" role="status">Caricamento calendario…</p>' : ''}
         ${s.error ? `<div class="notice-card" role="alert"><strong>Calendario temporaneamente non disponibile</strong><p>${esc(s.error)}</p></div>` : ''}
-        <div class="calendar-content" role="tabpanel">
+        <div id="sharing-panel" class="calendar-content" role="tabpanel" aria-labelledby="sharing-tab-${esc(s.section)}" tabindex="0">
           ${s.section === 'settings' ? this.renderSettings() : ''}
           ${s.section === 'mine' ? this.renderMonth(s.dashboard?.space?.id, 'Il mio calendario') : ''}
           ${s.section === 'shared' ? this.renderShared() : ''}
@@ -237,7 +276,7 @@ export class CalendarSharingView {
 
   tab(section, label) {
     const active = this.state.section === section;
-    return `<button role="tab" aria-selected="${active}" class="segment ${active ? 'active' : ''}" data-section="${section}">${esc(label)}</button>`;
+    return `<button id="sharing-tab-${section}" role="tab" aria-selected="${active}" aria-controls="sharing-panel" tabindex="${active ? '0' : '-1'}" class="segment ${active ? 'active' : ''}" data-section="${section}">${esc(label)}</button>`;
   }
 
   renderMonth(spaceId, title) {
@@ -350,6 +389,21 @@ export class CalendarSharingView {
         <label class="switch-row"><span><strong>${enabled ? 'Condivisione attiva' : 'Condivisione non attiva'}</strong><small>${enabled ? 'Disattivandola, tutti gli accessi vengono sospesi immediatamente.' : 'Inviti e permessi sono sospesi; storico e inviti restano conservati.'}</small></span><input type="checkbox" id="sharing-enabled" ${enabled ? 'checked' : ''}></label>
       </section>
       ${activeControls}${peopleSection}`;
+  }
+
+  async onKeyDown(event) {
+    const tab = event.target.closest?.('[role="tab"][data-section]');
+    if (!tab || !this.root.contains(tab) || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...this.root.querySelectorAll('[role="tab"][data-section]')];
+    const current = tabs.indexOf(tab);
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' ? tabs.length - 1
+        : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    const section = tabs[next]?.dataset.section;
+    if (!section) return;
+    await this.setSection(section);
+    this.root.querySelector(`[role="tab"][data-section="${cssAttr(section)}"]`)?.focus({ preventScroll: true });
   }
 
   async onClick(event) {

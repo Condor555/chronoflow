@@ -68,6 +68,51 @@ import {
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const configured = hasSupabaseConfig();
+const NETWORK_TIMEOUT_MS = 12000;
+const NETWORK_RETRY_DELAYS = [350, 900];
+
+function preferredScrollBehavior() {
+  return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
+}
+
+function updateVisualViewportHeight() {
+  const height = window.visualViewport?.height || window.innerHeight;
+  document.documentElement.style.setProperty("--visual-viewport-height", `${Math.round(height)}px`);
+}
+
+function wait(delayMs) {
+  return new Promise((resolve) => window.setTimeout(resolve, delayMs));
+}
+
+function withTimeout(promise, timeoutMs = NETWORK_TIMEOUT_MS, label = "Operazione di rete") {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error(`${label}: timeout`)), timeoutMs);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => window.clearTimeout(timer));
+}
+
+async function retryNetwork(operation, { label = "Operazione di rete", retries = NETWORK_RETRY_DELAYS.length } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await withTimeout(operation(attempt), NETWORK_TIMEOUT_MS, label);
+    } catch (error) {
+      lastError = error;
+      if (attempt >= retries || !navigator.onLine) break;
+      await wait(NETWORK_RETRY_DELAYS[Math.min(attempt, NETWORK_RETRY_DELAYS.length - 1)]);
+    }
+  }
+  throw lastError;
+}
+
+async function retrySupabase(operation, options = {}) {
+  return retryNetwork(async (attempt) => {
+    const result = await operation(attempt);
+    if (result?.error) throw result.error;
+    return result;
+  }, options);
+}
 
 const DEFAULT_PROFILE = {
   display_name: "",
@@ -146,7 +191,8 @@ const state = {
   calendarSharingSettingsLoading: null,
   calendarInvitationInbox: null,
   calendarInvitationInboxLoading: null,
-  calendarInvitationRefreshTimer: null
+  calendarInvitationRefreshTimer: null,
+  pendingSignOutMode: null
 };
 
 const homeClock = createLiveClock({ tick: renderTodayTick, intervalMs: 1000 });
@@ -482,29 +528,32 @@ async function fetchProjectRangeForMonth(date, options = {}) {
 }
 
 async function flushProjectQueue() {
-  if (!navigator.onLine || !state.supabase || !state.user || !projectsEnabled()) return;
   const queue = getProjectQueue();
-  if (!queue.length) return;
+  if (!queue.length) return { synced: 0, remaining: 0 };
+  if (!navigator.onLine || !state.supabase || !state.user) return { synced: 0, remaining: queue.length };
   const remaining = [];
+  let synced = 0;
   for (const operation of queue) {
     try {
-      let result;
-      if (operation.entity === "project") {
-        result = operation.op === "delete"
-          ? await state.supabase.from("work_projects").delete().eq("id", operation.id).eq("user_id", state.user.id)
-          : await state.supabase.from("work_projects").upsert(operation.payload, { onConflict: "id" });
-      } else {
-        result = operation.op === "delete"
-          ? await state.supabase.from("work_allocations").delete().eq("id", operation.id).eq("user_id", state.user.id)
-          : await state.supabase.from("work_allocations").upsert(operation.payload, { onConflict: "id" });
-      }
-      if (result.error) remaining.push(operation);
-    } catch {
+      const result = await retrySupabase(() => {
+        if (operation.entity === "project") {
+          return operation.op === "delete"
+            ? state.supabase.from("work_projects").delete().eq("id", operation.id).eq("user_id", state.user.id)
+            : state.supabase.from("work_projects").upsert(operation.payload, { onConflict: "id" });
+        }
+        return operation.op === "delete"
+          ? state.supabase.from("work_allocations").delete().eq("id", operation.id).eq("user_id", state.user.id)
+          : state.supabase.from("work_allocations").upsert(operation.payload, { onConflict: "id" });
+      }, { label: "Sincronizzazione commesse" });
+      synced += 1;
+    } catch (error) {
+      console.warn("[Chrono Flow] operazione commessa in attesa", error);
       remaining.push(operation);
     }
   }
   setProjectQueue(remaining);
-  if (!remaining.length) fetchProjectData().then(renderCurrentViews).catch(() => {});
+  if (!remaining.length && projectsEnabled()) fetchProjectData().then(renderCurrentViews).catch(() => {});
+  return { synced, remaining: remaining.length };
 }
 
 function childInstitutes(child) {
@@ -789,27 +838,31 @@ function updateSyncStatus(text) {
   }
 }
 
-function announce(message) {
-  $("#live-region").textContent = "";
-  window.setTimeout(() => { $("#live-region").textContent = message; }, 20);
+function announce(message, { assertive = false } = {}) {
+  const region = $("#live-region");
+  region.setAttribute("role", assertive ? "alert" : "status");
+  region.setAttribute("aria-live", assertive ? "assertive" : "polite");
+  region.textContent = "";
+  window.setTimeout(() => { region.textContent = message; }, 20);
 }
 
-function showToast(message, action) {
+function dismissToast() {
+  window.clearTimeout(state.toastTimer);
+  $("#toast").hidden = true;
+  state.undo = null;
+}
+
+function showToast(message, action, forceError = false) {
   window.clearTimeout(state.toastTimer);
   state.undo = typeof action === "function" ? action : null;
   const toast = $("#toast");
-  const isError = /errore|non riusc|non salva|non caricat|controlla|inserisci|seleziona|blocc|interrott|non disponibile/i.test(message);
+  const isError = forceError || /errore|non riusc|non salva|non caricat|controlla|inserisci|seleziona|blocc|interrott|non disponibile/i.test(message);
   toast.dataset.tone = isError ? "error" : "success";
-  toast.setAttribute("role", isError ? "alert" : "status");
-  toast.setAttribute("aria-live", isError ? "assertive" : "polite");
   $("#toast-message").textContent = message;
   $("#toast-action").hidden = !state.undo;
   toast.hidden = false;
-  state.toastTimer = window.setTimeout(() => {
-    toast.hidden = true;
-    state.undo = null;
-  }, state.undo ? 7000 : 4500);
-  announce(message);
+  if (!state.undo) state.toastTimer = window.setTimeout(dismissToast, 4500);
+  announce(message, { assertive: isError });
 }
 
 function friendlyError(error) {
@@ -818,8 +871,9 @@ function friendlyError(error) {
   if (/email not confirmed/i.test(message)) return "Conferma l’email usando il link che hai ricevuto, poi accedi.";
   if (/user already registered/i.test(message)) return "Esiste già un account con questa email.";
   if (/password/i.test(message) && /characters|short|least/i.test(message)) return "La password deve contenere almeno 8 caratteri.";
-  if (/failed to fetch|network/i.test(message)) return "Connessione non disponibile. Riprova quando sei online.";
-  return message;
+  if (/failed to fetch|network|timeout/i.test(message)) return "Connessione non disponibile. Riprova quando sei online.";
+  console.error("[Chrono Flow] errore non riconosciuto", error);
+  return "Operazione non riuscita. Riprova.";
 }
 
 function formatLongDate(date) {
@@ -1130,26 +1184,37 @@ async function saveDay(day, { silent = false, skipAutoExitReconcile = false } = 
     return normalized;
   }
 
-  const { data, error } = await state.supabase
-    .from("work_days")
-    .upsert(asCloudDay(normalized), { onConflict: "user_id,work_date" })
-    .select()
-    .single();
+  let saveResult;
+  try {
+    saveResult = await retrySupabase(() => state.supabase
+      .from("work_days")
+      .upsert(asCloudDay(normalized), { onConflict: "user_id,work_date" })
+      .select()
+      .single(), { label: "Salvataggio giornata" });
+  } catch (error) {
+    saveResult = { data: null, error };
+  }
 
-  if (error) {
+  if (saveResult.error) {
     queueOperation({ op: "upsert", work_date: normalized.work_date, payload: asCloudDay(normalized) });
     if (!silent) showToast("Salvato sul dispositivo; la sincronizzazione è in attesa.");
     return normalized;
   }
 
-  const saved = normalizeDay(data);
+  const saved = normalizeDay(saveResult.data);
   state.days.set(saved.work_date, saved);
   syncSummaryYearDay(saved);
   syncChildLinkedUsage(saved);
   persistLocalCache();
-  updateSyncStatus();
-  syncProjectionForDay(saved).catch((error) => console.warn("[Chrono Flow] proiezione calendario non aggiornata", error));
-  return data;
+  try {
+    await syncProjectionForDay(saved);
+    updateSyncStatus();
+  } catch (error) {
+    console.warn("[Chrono Flow] proiezione calendario in attesa", error);
+    queueOperation({ op: "upsert", work_date: saved.work_date, payload: asCloudDay(saved) });
+    if (!silent) showToast("Giornata salvata; il calendario condiviso verrà aggiornato appena possibile.");
+  }
+  return saveResult.data;
 }
 
 async function deleteDay(date, { silent = false } = {}) {
@@ -1174,9 +1239,24 @@ async function deleteDay(date, { silent = false } = {}) {
     return;
   }
 
-  const { error } = await state.supabase.from("work_days").delete().eq("user_id", state.user.id).eq("work_date", date);
-  if (error) queueOperation({ op: "delete", work_date: date });
-  else deleteProjectionForDay(date).catch((caught) => console.warn("[Chrono Flow] proiezione calendario non eliminata", caught));
+  let deleteResult;
+  try {
+    deleteResult = await retrySupabase(
+      () => state.supabase.from("work_days").delete().eq("user_id", state.user.id).eq("work_date", date),
+      { label: "Eliminazione giornata" }
+    );
+  } catch (error) {
+    deleteResult = { error };
+  }
+  if (deleteResult.error) queueOperation({ op: "delete", work_date: date });
+  else {
+    try {
+      await deleteProjectionForDay(date);
+    } catch (caught) {
+      console.warn("[Chrono Flow] eliminazione calendario condiviso in attesa", caught);
+      queueOperation({ op: "delete", work_date: date });
+    }
+  }
   if (linkedAllocations.length) {
     const allocationResult = await state.supabase.from("work_allocations").delete().eq("user_id", state.user.id).eq("work_date", date);
     if (allocationResult.error) linkedAllocations.forEach((allocation) => queueProjectOperation({ entity: "allocation", op: "delete", id: allocation.id }));
@@ -1188,9 +1268,15 @@ async function deleteDay(date, { silent = false } = {}) {
 async function calendarSharingService() {
   if (state.calendarSharingService) return state.calendarSharingService;
   const { CalendarSharingService } = await import("./calendar-sharing.v3.0.5.mjs");
-  state.calendarSharingService = new CalendarSharingService(state.supabase);
-  await state.calendarSharingService.ensurePersonalSpace();
-  return state.calendarSharingService;
+  const service = new CalendarSharingService(state.supabase);
+  try {
+    await retryNetwork(() => service.ensurePersonalSpace(), { label: "Inizializzazione calendario condiviso" });
+    state.calendarSharingService = service;
+    return service;
+  } catch (error) {
+    state.calendarSharingService = null;
+    throw error;
+  }
 }
 
 function projectionForDay(day) {
@@ -1214,13 +1300,15 @@ function projectionForDay(day) {
 }
 
 async function syncProjectionForDay(day) {
-  if (!state.calendarSharingService || !navigator.onLine) return;
-  await state.calendarSharingService.upsertProjection([projectionForDay(day)]);
+  if (!navigator.onLine) throw new Error("Proiezione calendario offline");
+  const service = await calendarSharingService();
+  await retryNetwork(() => service.upsertProjection([projectionForDay(day)]), { label: "Aggiornamento calendario condiviso" });
 }
 
 async function deleteProjectionForDay(date) {
-  if (!state.calendarSharingService || !navigator.onLine) return;
-  await state.calendarSharingService.deleteProjection(date, date);
+  if (!navigator.onLine) throw new Error("Proiezione calendario offline");
+  const service = await calendarSharingService();
+  await retryNetwork(() => service.deleteProjection(date, date), { label: "Eliminazione calendario condiviso" });
 }
 
 async function syncLoadedCalendarProjection() {
@@ -1390,6 +1478,7 @@ async function setCalendarScope(scope, { section = "shared" } = {}) {
     const active = button.dataset.calendarScope === selected;
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
   });
   if (selected === "mine") {
     renderCalendar();
@@ -1399,22 +1488,32 @@ async function setCalendarScope(scope, { section = "shared" } = {}) {
 }
 
 async function flushQueue() {
-  if (!state.user || !navigator.onLine) return;
   const queue = getQueue();
-  if (!queue.length) return updateSyncStatus();
+  if (!queue.length) {
+    updateSyncStatus();
+    return { synced: 0, remaining: 0 };
+  }
+  if (!state.user || !navigator.onLine || !state.supabase) return { synced: 0, remaining: queue.length };
   updateSyncStatus("Sincronizzazione…");
   const remaining = [];
+  let synced = 0;
   for (const operation of queue) {
-    let result;
-    if (operation.op === "delete") {
-      result = await state.supabase.from("work_days").delete().eq("user_id", state.user.id).eq("work_date", operation.work_date);
-    } else {
-      result = await state.supabase.from("work_days").upsert(operation.payload, { onConflict: "user_id,work_date" });
+    try {
+      const result = await retrySupabase(() => operation.op === "delete"
+        ? state.supabase.from("work_days").delete().eq("user_id", state.user.id).eq("work_date", operation.work_date)
+        : state.supabase.from("work_days").upsert(operation.payload, { onConflict: "user_id,work_date" }),
+      { label: "Sincronizzazione giornata" });
+      if (operation.op === "delete") await deleteProjectionForDay(operation.work_date);
+      else await syncProjectionForDay(normalizeDay(operation.payload));
+      synced += 1;
+    } catch (error) {
+      console.warn("[Chrono Flow] giornata o proiezione in attesa", error);
+      remaining.push(operation);
     }
-    if (result.error) remaining.push(operation);
   }
   setQueue(remaining);
   if (!remaining.length) showToast("Modifiche sincronizzate.");
+  return { synced, remaining: remaining.length };
 }
 
 function fillChildSelect(select, selectedValue) {
@@ -2267,7 +2366,7 @@ function openDayDialog(date, { focusTimes = false } = {}) {
   else dialog.setAttribute("open", "");
   if (focusTimes) {
     window.requestAnimationFrame(() => {
-      $("#day-times-field").scrollIntoView({ block: "center", behavior: "smooth" });
+      $("#day-times-field").scrollIntoView({ block: "center", behavior: preferredScrollBehavior() });
       $("#day-entry-time").focus({ preventScroll: true });
     });
   }
@@ -4215,6 +4314,68 @@ function ignoreLegacyMigration() {
   showToast("Dati locali ignorati. Restano sul dispositivo e potrai importarli dalle Impostazioni.");
 }
 
+function pendingSyncCount() {
+  return getQueue().length + getProjectQueue().length;
+}
+
+function userDeviceStorageKeys(userId) {
+  return [
+    `chrono-flow:v2:days:${userId}`,
+    `chrono-flow:v2:queue:${userId}`,
+    `chrono-flow:v2:migration:${userId}`,
+    `chrono-flow:v2:notifications:${userId}`,
+    `chrono-flow:v3:projects:${userId}`,
+    `chrono-flow:v3:project-queue:${userId}`,
+    `orari:v2:days:${userId}`,
+    `orari:v2:queue:${userId}`
+  ];
+}
+
+function clearUserDeviceData(userId) {
+  if (!userId) return;
+  userDeviceStorageKeys(userId).forEach((key) => localStorage.removeItem(key));
+}
+
+async function flushAllQueues() {
+  const results = await Promise.allSettled([flushQueue(), flushProjectQueue()]);
+  results.filter((result) => result.status === "rejected").forEach((result) => {
+    console.warn("[Chrono Flow] sincronizzazione pre-logout non completata", result.reason);
+  });
+  updateSyncStatus();
+  return pendingSyncCount();
+}
+
+async function performSignOut({ removeDeviceData = false } = {}) {
+  const userId = state.user?.id;
+  const { error } = await state.supabase.auth.signOut();
+  if (error) {
+    showToast(friendlyError(error), null, true);
+    return false;
+  }
+  if (removeDeviceData) clearUserDeviceData(userId);
+  return true;
+}
+
+function showPendingSignOutDialog(count, { requestedRemoval = false } = {}) {
+  state.pendingSignOutMode = requestedRemoval ? "leave-without-removal" : "leave";
+  $("#sign-out-dialog-title").textContent = "Modifiche non ancora sincronizzate";
+  $("#sign-out-dialog-message").textContent = requestedRemoval
+    ? `${count} modifiche non sono ancora online. Per evitare perdite, i dati locali non verranno rimossi.`
+    : `${count} modifiche non sono ancora state salvate online.`;
+  $("#confirm-sign-out").textContent = requestedRemoval ? "Esci senza rimuovere i dati" : "Esci comunque";
+  $("#sign-out-dialog").showModal();
+}
+
+async function requestSignOut({ removeDeviceData = false } = {}) {
+  $("#sync-status").textContent = "Sincronizzazione prima dell’uscita…";
+  const remaining = await flushAllQueues();
+  if (remaining) {
+    showPendingSignOutDialog(remaining, { requestedRemoval: removeDeviceData });
+    return;
+  }
+  await performSignOut({ removeDeviceData });
+}
+
 async function loadApplication(user) {
   state.user = user;
   state.days.clear();
@@ -4360,12 +4521,15 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.2.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.3.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
 
 async function initialize() {
+  updateVisualViewportHeight();
+  window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
+  window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
   bindEvents();
   setupInstallExperience();
   if (!configured || !supabase) {
@@ -4464,19 +4628,38 @@ function bindEvents() {
     panel.hidden = !panel.hidden;
     $("#account-button").setAttribute("aria-expanded", String(!panel.hidden));
   });
-  $("#sign-out").addEventListener("click", async () => {
-    await flushQueue();
-    const { error } = await state.supabase.auth.signOut();
-    if (error) showToast(friendlyError(error));
+  $("#sign-out").addEventListener("click", () => requestSignOut());
+  $("#sign-out-remove-data").addEventListener("click", () => requestSignOut({ removeDeviceData: true }));
+  $("#cancel-sign-out").addEventListener("click", () => {
+    state.pendingSignOutMode = null;
+    $("#sign-out-dialog").close();
+  });
+  $("#confirm-sign-out").addEventListener("click", async () => {
+    $("#sign-out-dialog").close();
+    state.pendingSignOutMode = null;
+    await performSignOut({ removeDeviceData: false });
   });
 
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => showScreen(button.dataset.target)));
-  $$('[data-calendar-scope]').forEach((button) => button.addEventListener("click", () => {
-    setCalendarScope(button.dataset.calendarScope).catch((error) => {
-      console.error("[Chrono Flow] apertura calendario condiviso", error);
-      showToast("Calendari condivisi non disponibili. Il tuo calendario personale resta utilizzabile.");
+  $$('[data-calendar-scope]').forEach((button) => {
+    button.addEventListener("click", () => {
+      setCalendarScope(button.dataset.calendarScope).catch((error) => {
+        console.error("[Chrono Flow] apertura calendario condiviso", error);
+        showToast("Calendari condivisi non disponibili. Il tuo calendario personale resta utilizzabile.");
+      });
     });
-  }));
+    button.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs = $$('[data-calendar-scope]');
+      const current = tabs.indexOf(event.currentTarget);
+      const next = event.key === "Home" ? 0
+        : event.key === "End" ? tabs.length - 1
+          : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[next].focus({ preventScroll: true });
+      setCalendarScope(tabs[next].dataset.calendarScope).catch(() => {});
+    });
+  });
   $("#calendar-shared-panel").addEventListener("click", (event) => {
     if (!event.target.closest("[data-calendar-retry]")) return;
     state.calendarSharingView = null;
@@ -4591,7 +4774,7 @@ function bindEvents() {
     const date = isoDateLocal();
     const savedDay = state.days.get(date) || null;
     if (!selectedHomeModeForToday(savedDay)) {
-      $(".location-choice").scrollIntoView({ block: "center", behavior: "smooth" });
+      $(".location-choice").scrollIntoView({ block: "center", behavior: preferredScrollBehavior() });
       $(".location-option:not([hidden])")?.focus({ preventScroll: true });
       return showToast("Scegli prima da dove lavori oggi.");
     }
@@ -4604,10 +4787,10 @@ function bindEvents() {
   $("#exit-action").addEventListener("click", () => recordAction("exit"));
   $("#toast-action").addEventListener("click", async () => {
     const action = state.undo;
-    state.undo = null;
-    $("#toast").hidden = true;
+    dismissToast();
     if (action) await action();
   });
+  $("#toast-dismiss").addEventListener("click", dismissToast);
 
   $("#today-planned-type").addEventListener("change", () => toggleAbsenceFields("today"));
   $("#today-actual-type").addEventListener("change", () => toggleAbsenceFields("today"));

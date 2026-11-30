@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.2">
+<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=3.4.2">
+  <link rel="stylesheet" href="styles.css?v=3.4.3">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Vai al contenuto</a>
@@ -252,8 +252,8 @@
           </div>
         </div>
         <div class="calendar-scope-tabs segmented" role="tablist" aria-label="Calendario personale o condiviso">
-          <button id="calendar-scope-mine" class="segment active" type="button" role="tab" aria-selected="true" aria-controls="calendar-personal-panel" data-calendar-scope="mine">Il mio</button>
-          <button id="calendar-scope-shared" class="segment" type="button" role="tab" aria-selected="false" aria-controls="calendar-shared-panel" data-calendar-scope="shared">Condivisi</button>
+          <button id="calendar-scope-mine" class="segment active" type="button" role="tab" tabindex="0" aria-selected="true" aria-controls="calendar-personal-panel" data-calendar-scope="mine">Il mio</button>
+          <button id="calendar-scope-shared" class="segment" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="calendar-shared-panel" data-calendar-scope="shared">Condivisi</button>
         </div>
         <div id="calendar-personal-panel" role="tabpanel" aria-labelledby="calendar-scope-mine">
         <details class="details-card bulk-planner standard-disclosure" data-disclosure>
@@ -959,6 +959,10 @@
             <button id="review-local-data" class="button secondary" type="button">Controlla dati locali precedenti</button>
           </div>
           <p class="danger-note">L’importazione aggiunge o aggiorna le giornate presenti nel file, senza eliminare le altre.</p>
+          <hr class="settings-divider">
+          <h3>Rimozione dati dal dispositivo</h3>
+          <p>Rimuove da questo dispositivo i dati salvati per l’uso offline. I dati già sincronizzati rimangono nel tuo account.</p>
+          <button id="sign-out-remove-data" class="button danger secondary" type="button">Esci e rimuovi i dati da questo dispositivo</button>
           </div>
         </details>
           </div>
@@ -1178,12 +1182,24 @@
     </div>
   </dialog>
 
-  <div id="toast" class="toast" hidden role="status" aria-live="polite">
-    <span id="toast-message"></span>
-    <button id="toast-action" type="button" hidden>Annulla</button>
-  </div>
-  <div id="live-region" class="sr-only" aria-live="polite"></div>
+  <dialog id="sign-out-dialog" aria-labelledby="sign-out-dialog-title" aria-describedby="sign-out-dialog-message">
+    <div class="dialog-heading"><div><p class="eyebrow">Account e dati</p><h2 id="sign-out-dialog-title">Modifiche non ancora sincronizzate</h2></div></div>
+    <p id="sign-out-dialog-message"></p>
+    <div class="dialog-actions">
+      <button id="cancel-sign-out" class="button secondary" type="button">Resta nell’app</button>
+      <button id="confirm-sign-out" class="button danger" type="button">Esci comunque</button>
+    </div>
+  </dialog>
 
-  <script type="module" src="src/app.v3.4.2.mjs"></script>
+  <div id="toast" class="toast" hidden role="region" aria-label="Notifica">
+    <span id="toast-message"></span>
+    <span class="toast-actions">
+      <button id="toast-action" type="button" hidden>Annulla</button>
+      <button id="toast-dismiss" type="button" aria-label="Chiudi notifica">Chiudi</button>
+    </span>
+  </div>
+  <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="src/app.v3.4.3.mjs"></script>
 </body>
 </html>

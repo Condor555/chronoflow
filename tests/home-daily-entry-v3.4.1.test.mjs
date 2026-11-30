@@ -8,7 +8,7 @@ import {
 const [html, app, worker, pkg] = await Promise.all([
   readFile(new URL('../index.html', import.meta.url), 'utf8'),
   readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
-  readFile(new URL('../sw.v3.4.2.js', import.meta.url), 'utf8'),
+  readFile(new URL('../sw.v3.4.3.js', import.meta.url), 'utf8'),
   readFile(new URL('../package.json', import.meta.url), 'utf8')
 ]);
 
@@ -51,10 +51,10 @@ test('Registra attività non preseleziona commesse predefinite o recenti', () =>
   assert.doesNotMatch(openAllocation, /preferredProjectId|recentProjectIds/);
 });
 
-test('la shell 3.4.2 usa entry point e service worker immutabili', () => {
-  assert.equal(JSON.parse(pkg).version, '3.4.2');
-  assert.match(html, /data-build="3\.4\.2"/);
-  assert.match(html, /src\/app\.v3\.4\.2\.mjs/);
-  assert.match(worker, /chrono-flow-v3\.4\.2-allocation-modal-reset/);
-  assert.match(worker, /styles\.css\?v=3\.4\.2/);
+test('la shell 3.4.3 usa entry point e service worker immutabili', () => {
+  assert.equal(JSON.parse(pkg).version, '3.4.3');
+  assert.match(html, /data-build="3\.4\.3"/);
+  assert.match(html, /src\/app\.v3\.4\.3\.mjs/);
+  assert.match(worker, /chrono-flow-v3\.4\.3-hardening/);
+  assert.match(worker, /styles\.css\?v=3\.4\.3/);
 });
