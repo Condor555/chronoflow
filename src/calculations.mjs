@@ -277,31 +277,38 @@ function manualPauseWasRecorded(events = []) {
   return events.some((event) => event?.type === "pause" || event?.type === "resume");
 }
 
-function normalizedBreakStart(value = "13:00") {
-  const match = /^(\d{1,2})(?::(\d{1,2}))?$/.exec(String(value || "").trim());
-  if (!match) return { hours: 13, minutes: 0 };
-  const hours = Number(match[1]);
-  const minutes = Number(match[2] || 0);
-  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-    return { hours: 13, minutes: 0 };
-  }
+export function normalizeBreakStartTime(value, fallback = "13:00") {
+  const text = String(value ?? "").trim();
+  const match = /^(?:([01]?\d|2[0-3])(?::([0-5]\d))?)$/.exec(text);
+  if (!match) return fallback;
+  return `${String(Number(match[1])).padStart(2, "0")}:${match[2] || "00"}`;
+}
+
+function parsedBreakStart(value) {
+  const normalized = normalizeBreakStartTime(value);
+  const [hours, minutes] = normalized.split(":").map(Number);
   return { hours, minutes };
 }
 
-function implicitBreakSeconds(events, result, targetMinutes, defaultBreakMinutes, now, defaultBreakStart = "13:00") {
+function automaticBreakWindow(events, result, defaultBreakMinutes, now, automaticBreakTime) {
   const configuredSeconds = Math.max(0, Number(defaultBreakMinutes) || 0) * 60;
-  if (!configuredSeconds || !result.firstEntry || manualPauseWasRecorded(events)) return 0;
-  if (result.state === "finished") return Math.min(configuredSeconds, result.workedSeconds);
-  if (!['working', 'paused'].includes(result.state)) return 0;
+  if (!configuredSeconds || !result.firstEntry || manualPauseWasRecorded(events)) return null;
 
   const current = now instanceof Date ? now : new Date(now);
   const scheduled = new Date(result.firstEntry);
-  const breakStart = normalizedBreakStart(defaultBreakStart);
-  scheduled.setHours(breakStart.hours, breakStart.minutes, 0, 0);
-  if (scheduled <= result.firstEntry) {
-    scheduled.setTime(result.firstEntry.getTime() + Math.max(1, Math.floor(targetMinutes / 2)) * 60000);
-  }
-  return Math.max(0, Math.min(configuredSeconds, Math.floor((current - scheduled) / 1000)));
+  const start = parsedBreakStart(automaticBreakTime);
+  scheduled.setHours(start.hours, start.minutes, 0, 0);
+  const end = new Date(scheduled.getTime() + configuredSeconds * 1000);
+  const effectiveNow = result.state === "finished" && result.lastExit ? result.lastExit : current;
+  const effectiveStart = new Date(Math.max(scheduled.getTime(), result.firstEntry.getTime()));
+  const applicableSeconds = Math.max(0, Math.floor((end - effectiveStart) / 1000));
+  const appliedSeconds = Math.max(0, Math.min(applicableSeconds, Math.floor((effectiveNow - effectiveStart) / 1000)));
+  return {
+    start: scheduled,
+    end,
+    appliedSeconds,
+    active: result.state === "working" && current >= effectiveStart && current < end
+  };
 }
 
 export function calculateDayWithBreakPolicy(
@@ -310,10 +317,11 @@ export function calculateDayWithBreakPolicy(
   overtimeThreshold = 10,
   defaultBreakMinutes = 30,
   now = new Date(),
-  defaultBreakStart = "13:00"
+  automaticBreakTime = "13:00"
 ) {
   const raw = calculateDay(events, targetMinutes, overtimeThreshold, now);
-  const defaultBreakSeconds = implicitBreakSeconds(events, raw, targetMinutes, defaultBreakMinutes, now, defaultBreakStart);
+  const automaticBreak = automaticBreakWindow(events, raw, defaultBreakMinutes, now, automaticBreakTime);
+  const defaultBreakSeconds = automaticBreak?.appliedSeconds || 0;
   const workedSeconds = Math.max(0, raw.workedSeconds - defaultBreakSeconds);
   const pausedSeconds = raw.pausedSeconds + defaultBreakSeconds;
   const workedMinutes = Math.floor(workedSeconds / 60);
@@ -333,7 +341,10 @@ export function calculateDayWithBreakPolicy(
     remainingMinutes: Math.max(0, targetMinutes - workedMinutes),
     remainingSeconds: Math.max(0, targetMinutes * 60 - workedSeconds),
     breakSource: manualPauseWasRecorded(events) ? "manual" : "default",
-    defaultBreakAppliedSeconds: defaultBreakSeconds
+    defaultBreakAppliedSeconds: defaultBreakSeconds,
+    automaticPauseActive: automaticBreak?.active === true,
+    automaticPauseStart: automaticBreak?.start || null,
+    automaticPauseEnd: automaticBreak?.end || null
   };
 }
 

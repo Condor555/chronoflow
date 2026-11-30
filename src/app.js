@@ -20,6 +20,7 @@ import {
   isWorkingSaturday,
   isoDateLocal,
   minutesToDuration,
+  normalizeBreakStartTime,
   maternityMandatoryEntitlement,
   parentalLeaveMonitoringQuota,
   paternityMandatoryEntitlement,
@@ -270,6 +271,10 @@ function normalizeChildSettings(child) {
   };
 }
 
+function normalizeClockTime(value, fallback = "13:00") {
+  return normalizeBreakStartTime(value, fallback);
+}
+
 function normalizeFamilySettings(value) {
   const input = value && typeof value === "object" ? value : {};
   const contractInput = input.contract_settings && typeof input.contract_settings === "object"
@@ -312,6 +317,7 @@ function normalizeFamilySettings(value) {
       smart: input.overtime_settings?.smart === true,
       travel: input.overtime_settings?.travel === true
     },
+    automatic_break_time: normalizeClockTime(input.automatic_break_time),
     projects_enabled: input.projects_enabled === true,
     default_project_id: typeof input.default_project_id === "string" ? input.default_project_id : null,
     contract_settings: {
@@ -718,6 +724,10 @@ function overtimeSettings() {
   return normalizeFamilySettings(state.profile.family_settings).overtime_settings;
 }
 
+function automaticBreakTime() {
+  return normalizeFamilySettings(state.profile.family_settings).automatic_break_time;
+}
+
 function calculateTrackedDay(day, now = new Date()) {
   const effectiveType = day.actual_type || day.planned_type || "office";
   return calculateDayWithPolicies(
@@ -727,7 +737,8 @@ function calculateTrackedDay(day, now = new Date()) {
     effectiveType,
     overtimeSettings(),
     breakForType(state.profile, effectiveType),
-    now
+    now,
+    automaticBreakTime()
   );
 }
 
@@ -1853,7 +1864,16 @@ function updateHeroMode(effectiveType) {
   applyHomeModePresentation($("#work-timer-card"), $("#work-mode-label"), effectiveType, document);
 }
 
+function automaticPauseWindow(day, effectiveType) {
+  const [hours, minutes] = automaticBreakTime().split(":").map(Number);
+  const start = new Date(`${day.work_date}T00:00:00`);
+  start.setHours(hours, minutes, 0, 0);
+  const durationMinutes = breakForType(state.profile, effectiveType);
+  return { start, end: new Date(start.getTime() + durationMinutes * 60000), durationMinutes };
+}
+
 function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
+  const now = new Date();
   const isLive = ["working", "paused"].includes(result.state);
   const autoExit = smartAutoExitPolicy(day);
   const displayedWorkedSeconds = result.ordinaryWorkedSeconds;
@@ -1870,7 +1890,13 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
   const primary = $("#primary-action");
   const exit = $("#exit-action");
   const autoExitNote = $("#smart-auto-exit-note");
-  primary.disabled = effectiveType === "absence";
+  const pauseWindow = automaticPauseWindow(day, effectiveType);
+  const manualPauseRecorded = result.breakSource === "manual";
+  const automaticPauseStarted = !manualPauseRecorded && pauseWindow.durationMinutes > 0 && now >= pauseWindow.start;
+  const automaticPauseElapsed = automaticPauseStarted && now >= pauseWindow.end;
+  const manualPauseUnavailable = result.state === "working" && automaticPauseStarted;
+  const manualPauseCompleted = manualPauseRecorded && result.state === "working";
+  primary.disabled = effectiveType === "absence" || manualPauseUnavailable || manualPauseCompleted;
   exit.hidden = !isLive || effectiveType === "absence" || autoExit.automatic;
   autoExitNote.hidden = !autoExit.automatic || !autoExit.autoExitAt;
   if (!autoExitNote.hidden) {
@@ -1890,20 +1916,34 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
     $("#work-main-caption").textContent = "Registra l’entrata quando inizi.";
     primary.textContent = "Registra entrata";
   } else if (result.state === "working") {
-    $("#work-state-label").textContent = scheduleComplete
-      ? "Orario completato"
-      : result.defaultBreakAppliedSeconds > 0 ? "Pausa predefinita applicata" : "Stai lavorando";
+    $("#work-state-label").textContent = result.automaticPauseActive
+      ? "Pausa automatica"
+      : scheduleComplete
+        ? "Orario completato"
+        : manualPauseCompleted
+          ? "Pausa registrata"
+          : automaticPauseElapsed ? "Pausa standard applicata" : "Stai lavorando";
     $("#work-main-value").textContent = secondsToDuration(displayedWorkedSeconds);
-    $("#work-main-caption").textContent = scheduleComplete
+    $("#work-main-caption").textContent = result.automaticPauseActive
+      ? `Il conteggio è sospeso. Riprenderà automaticamente alle ${formatTime(pauseWindow.end)}.`
+      : scheduleComplete
       ? result.overtimeSeconds > 0
         ? `Monte ore completato · straordinario +${secondsToDuration(result.overtimeSeconds)}.`
         : autoExit.automatic
           ? "Monte ore completato. La giornata viene chiusa automaticamente."
           : "Hai completato il monte ore previsto."
-      : result.defaultBreakAppliedSeconds > 0
-        ? `${autoExit.automatic ? "La pausa configurata determina l’uscita automatica. " : "La pausa configurata è inclusa. "}Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
-        : `Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`;
-    primary.textContent = "Inizia pausa";
+      : manualPauseCompleted
+        ? `Pausa già registrata. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
+        : automaticPauseElapsed
+          ? `Pausa standard già applicata. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
+          : `Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`;
+    primary.textContent = result.automaticPauseActive
+      ? "Pausa automatica in corso"
+      : manualPauseCompleted
+        ? "Pausa già registrata"
+        : automaticPauseElapsed
+          ? "Pausa standard già applicata"
+          : "Inizia pausa";
   } else if (result.state === "paused") {
     $("#work-state-label").textContent = "Pausa in corso";
     $("#work-main-value").textContent = secondsToDuration(result.pausedSeconds);
@@ -3893,7 +3933,7 @@ function setSettingsSummary(id, text) {
 function updateSettingsSummaries() {
   const hours = clampInt($("#target-hours")?.value, 1, 15, 7);
   const minutes = clampInt($("#target-minutes")?.value, 0, 59, 36);
-  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pause ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
+  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pausa automatica ${normalizeClockTime($("#automatic-break-time")?.value)} · durate ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
   const modeLabels = [["#mode-office", "Ufficio"], ["#mode-smart", "Smart"], ["#mode-travel", "Trasferta"], ["#mode-saturday", "Sabato"]]
     .filter(([selector]) => $(selector)?.checked).map(([, label]) => label);
   const smartOvertime = $("#overtime-smart")?.checked ? "Smart con straordinario" : "Smart con uscita automatica";
@@ -4132,6 +4172,7 @@ function renderSettings() {
   $("#settings-name").value = profile.display_name || "";
   $("#target-hours").value = Math.floor(profile.target_minutes / 60);
   $("#target-minutes").value = profile.target_minutes % 60;
+  $("#automatic-break-time").value = automaticBreakTime();
   $("#office-break").value = profile.office_break_minutes;
   $("#smart-break").value = profile.smart_break_minutes;
   $("#travel-break").value = profile.travel_break_minutes;
@@ -5185,6 +5226,21 @@ function bindEvents() {
       updateSettingsSummaries();
     }
   });
+  $("#automatic-break-time").addEventListener("input", (event) => {
+    event.currentTarget.setCustomValidity("");
+  });
+  $("#automatic-break-time").addEventListener("blur", (event) => {
+    const field = event.currentTarget;
+    const normalized = normalizeClockTime(field.value, "");
+    if (normalized) {
+      field.value = normalized;
+      field.setCustomValidity("");
+      updateSettingsSummaries();
+      return;
+    }
+    field.setCustomValidity("Inserisci un orario valido, ad esempio 13, 13:00 o 14.");
+    field.reportValidity();
+  });
   $("#settings-form").addEventListener("change", (event) => {
     if (event.target.matches("[name='sunday-holiday-rule'], #local-holiday-month")) previewSundayHolidaySettings();
     else updateSettingsSummaries();
@@ -5241,6 +5297,7 @@ function bindEvents() {
       show_distribution: $("#summary-show-distribution").checked,
       show_annual_table: $("#summary-show-annual-table").checked
     };
+    familySettings.automatic_break_time = normalizeClockTime($("#automatic-break-time").value);
     familySettings.projects_enabled = $("#projects-enabled").checked;
     familySettings.default_project_id = familySettings.projects_enabled && $("#default-project").value
       ? $("#default-project").value

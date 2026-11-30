@@ -1,0 +1,303 @@
+--- a/index.html
++++ b/index.html
+@@ -596,6 +596,11 @@
+               <label for="settings-name">Nome visualizzato</label>
+               <input id="settings-name" maxlength="80" autocomplete="name">
+             </div>
++            <div class="field">
++              <label for="automatic-break-time">Orario di inizio pausa pranzo</label>
++              <input id="automatic-break-time" type="text" inputmode="numeric" autocomplete="off" placeholder="13:00" pattern="(?:[01]?[0-9]|2[0-3])(?::[0-5][0-9])?" required aria-describedby="automatic-break-time-hint automatic-break-policy-hint">
++              <p id="automatic-break-time-hint" class="field-hint">Puoi scrivere, ad esempio, <strong>13</strong>, <strong>13:00</strong> oppure <strong>14</strong>. Al salvataggio l’orario viene normalizzato nel formato HH:MM.</p>
++            </div>
+             <div class="field-grid">
+               <div class="field">
+                 <label for="target-hours">Ore giornaliere</label>
+@@ -609,17 +614,18 @@
+             <div class="field-grid">
+               <div class="field">
+                 <label for="office-break">Pausa ufficio (minuti)</label>
+-                <input id="office-break" type="number" min="0" max="240" required>
++                <input id="office-break" type="number" min="0" max="240" required aria-describedby="automatic-break-policy-hint">
+               </div>
+               <div class="field">
+                 <label for="smart-break">Pausa smart (minuti)</label>
+-                <input id="smart-break" type="number" min="0" max="240" required>
++                <input id="smart-break" type="number" min="0" max="240" required aria-describedby="automatic-break-policy-hint">
+               </div>
+               <div class="field">
+                 <label for="travel-break">Pausa trasferta (minuti)</label>
+-                <input id="travel-break" type="number" min="0" max="240" required>
++                <input id="travel-break" type="number" min="0" max="240" required aria-describedby="automatic-break-policy-hint">
+               </div>
+             </div>
++            <p id="automatic-break-policy-hint" class="field-hint">Chrono Flow applica automaticamente la pausa all’orario scelto per la durata impostata, salvo che tu abbia già premuto <strong>Inizia pausa</strong>. Durante la finestra automatica il conteggio si ferma; al termine riprende e il pulsante pausa resta disabilitato per quella giornata.</p>
+             </div>
+           </details>
+ 
+--- a/styles.css
++++ b/styles.css
+@@ -96,6 +96,7 @@
+ .button.danger:hover { background: #ffe3e0; border-color: var(--danger); }
+ .button:active:not(:disabled), .icon-button:active:not(:disabled) { transform: translateY(1px); }
+ .button:disabled, .icon-button:disabled { opacity: .55; cursor: not-allowed; }
++#primary-action:disabled { opacity: .46; filter: grayscale(1); box-shadow: none; pointer-events: none; }
+ .button.text-button { width: 100%; margin-top: 12px; color: var(--primary); background: transparent; text-decoration: underline; }
+ .button.full { width: 100%; }
+ .action-button { width: 100%; min-height: 54px; font-size: 1.02rem; }
+--- a/src/app.js
++++ b/src/app.js
+@@ -20,6 +20,7 @@
+   isWorkingSaturday,
+   isoDateLocal,
+   minutesToDuration,
++  normalizeBreakStartTime,
+   maternityMandatoryEntitlement,
+   parentalLeaveMonitoringQuota,
+   paternityMandatoryEntitlement,
+@@ -270,6 +271,10 @@
+   };
+ }
+ 
++function normalizeClockTime(value, fallback = "13:00") {
++  return normalizeBreakStartTime(value, fallback);
++}
++
+ function normalizeFamilySettings(value) {
+   const input = value && typeof value === "object" ? value : {};
+   const contractInput = input.contract_settings && typeof input.contract_settings === "object"
+@@ -312,6 +317,7 @@
+       smart: input.overtime_settings?.smart === true,
+       travel: input.overtime_settings?.travel === true
+     },
++    automatic_break_time: normalizeClockTime(input.automatic_break_time),
+     projects_enabled: input.projects_enabled === true,
+     default_project_id: typeof input.default_project_id === "string" ? input.default_project_id : null,
+     contract_settings: {
+@@ -718,6 +724,10 @@
+   return normalizeFamilySettings(state.profile.family_settings).overtime_settings;
+ }
+ 
++function automaticBreakTime() {
++  return normalizeFamilySettings(state.profile.family_settings).automatic_break_time;
++}
++
+ function calculateTrackedDay(day, now = new Date()) {
+   const effectiveType = day.actual_type || day.planned_type || "office";
+   return calculateDayWithPolicies(
+@@ -727,7 +737,8 @@
+     effectiveType,
+     overtimeSettings(),
+     breakForType(state.profile, effectiveType),
+-    now
++    now,
++    automaticBreakTime()
+   );
+ }
+ 
+@@ -1853,7 +1864,16 @@
+   applyHomeModePresentation($("#work-timer-card"), $("#work-mode-label"), effectiveType, document);
+ }
+ 
++function automaticPauseWindow(day, effectiveType) {
++  const [hours, minutes] = automaticBreakTime().split(":").map(Number);
++  const start = new Date(`${day.work_date}T00:00:00`);
++  start.setHours(hours, minutes, 0, 0);
++  const durationMinutes = breakForType(state.profile, effectiveType);
++  return { start, end: new Date(start.getTime() + durationMinutes * 60000), durationMinutes };
++}
++
+ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
++  const now = new Date();
+   const isLive = ["working", "paused"].includes(result.state);
+   const autoExit = smartAutoExitPolicy(day);
+   const displayedWorkedSeconds = result.ordinaryWorkedSeconds;
+@@ -1870,7 +1890,13 @@
+   const primary = $("#primary-action");
+   const exit = $("#exit-action");
+   const autoExitNote = $("#smart-auto-exit-note");
+-  primary.disabled = effectiveType === "absence";
++  const pauseWindow = automaticPauseWindow(day, effectiveType);
++  const manualPauseRecorded = result.breakSource === "manual";
++  const automaticPauseStarted = !manualPauseRecorded && pauseWindow.durationMinutes > 0 && now >= pauseWindow.start;
++  const automaticPauseElapsed = automaticPauseStarted && now >= pauseWindow.end;
++  const manualPauseUnavailable = result.state === "working" && automaticPauseStarted;
++  const manualPauseCompleted = manualPauseRecorded && result.state === "working";
++  primary.disabled = effectiveType === "absence" || manualPauseUnavailable || manualPauseCompleted;
+   exit.hidden = !isLive || effectiveType === "absence" || autoExit.automatic;
+   autoExitNote.hidden = !autoExit.automatic || !autoExit.autoExitAt;
+   if (!autoExitNote.hidden) {
+@@ -1890,20 +1916,34 @@
+     $("#work-main-caption").textContent = "Registra l’entrata quando inizi.";
+     primary.textContent = "Registra entrata";
+   } else if (result.state === "working") {
+-    $("#work-state-label").textContent = scheduleComplete
+-      ? "Orario completato"
+-      : result.defaultBreakAppliedSeconds > 0 ? "Pausa predefinita applicata" : "Stai lavorando";
++    $("#work-state-label").textContent = result.automaticPauseActive
++      ? "Pausa automatica"
++      : scheduleComplete
++        ? "Orario completato"
++        : manualPauseCompleted
++          ? "Pausa registrata"
++          : automaticPauseElapsed ? "Pausa standard applicata" : "Stai lavorando";
+     $("#work-main-value").textContent = secondsToDuration(displayedWorkedSeconds);
+-    $("#work-main-caption").textContent = scheduleComplete
++    $("#work-main-caption").textContent = result.automaticPauseActive
++      ? `Il conteggio è sospeso. Riprenderà automaticamente alle ${formatTime(pauseWindow.end)}.`
++      : scheduleComplete
+       ? result.overtimeSeconds > 0
+         ? `Monte ore completato · straordinario +${secondsToDuration(result.overtimeSeconds)}.`
+         : autoExit.automatic
+           ? "Monte ore completato. La giornata viene chiusa automaticamente."
+           : "Hai completato il monte ore previsto."
+-      : result.defaultBreakAppliedSeconds > 0
+-        ? `${autoExit.automatic ? "La pausa configurata determina l’uscita automatica. " : "La pausa configurata è inclusa. "}Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
+-        : `Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`;
+-    primary.textContent = "Inizia pausa";
++      : manualPauseCompleted
++        ? `Pausa già registrata. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
++        : automaticPauseElapsed
++          ? `Pausa standard già applicata. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
++          : `Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`;
++    primary.textContent = result.automaticPauseActive
++      ? "Pausa automatica in corso"
++      : manualPauseCompleted
++        ? "Pausa già registrata"
++        : automaticPauseElapsed
++          ? "Pausa standard già applicata"
++          : "Inizia pausa";
+   } else if (result.state === "paused") {
+     $("#work-state-label").textContent = "Pausa in corso";
+     $("#work-main-value").textContent = secondsToDuration(result.pausedSeconds);
+@@ -3893,7 +3933,7 @@
+ function updateSettingsSummaries() {
+   const hours = clampInt($("#target-hours")?.value, 1, 15, 7);
+   const minutes = clampInt($("#target-minutes")?.value, 0, 59, 36);
+-  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pause ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
++  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pausa automatica ${normalizeClockTime($("#automatic-break-time")?.value)} · durate ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
+   const modeLabels = [["#mode-office", "Ufficio"], ["#mode-smart", "Smart"], ["#mode-travel", "Trasferta"], ["#mode-saturday", "Sabato"]]
+     .filter(([selector]) => $(selector)?.checked).map(([, label]) => label);
+   const smartOvertime = $("#overtime-smart")?.checked ? "Smart con straordinario" : "Smart con uscita automatica";
+@@ -4132,6 +4172,7 @@
+   $("#settings-name").value = profile.display_name || "";
+   $("#target-hours").value = Math.floor(profile.target_minutes / 60);
+   $("#target-minutes").value = profile.target_minutes % 60;
++  $("#automatic-break-time").value = automaticBreakTime();
+   $("#office-break").value = profile.office_break_minutes;
+   $("#smart-break").value = profile.smart_break_minutes;
+   $("#travel-break").value = profile.travel_break_minutes;
+@@ -5185,6 +5226,21 @@
+       updateSettingsSummaries();
+     }
+   });
++  $("#automatic-break-time").addEventListener("input", (event) => {
++    event.currentTarget.setCustomValidity("");
++  });
++  $("#automatic-break-time").addEventListener("blur", (event) => {
++    const field = event.currentTarget;
++    const normalized = normalizeClockTime(field.value, "");
++    if (normalized) {
++      field.value = normalized;
++      field.setCustomValidity("");
++      updateSettingsSummaries();
++      return;
++    }
++    field.setCustomValidity("Inserisci un orario valido, ad esempio 13, 13:00 o 14.");
++    field.reportValidity();
++  });
+   $("#settings-form").addEventListener("change", (event) => {
+     if (event.target.matches("[name='sunday-holiday-rule'], #local-holiday-month")) previewSundayHolidaySettings();
+     else updateSettingsSummaries();
+@@ -5241,6 +5297,7 @@
+       show_distribution: $("#summary-show-distribution").checked,
+       show_annual_table: $("#summary-show-annual-table").checked
+     };
++    familySettings.automatic_break_time = normalizeClockTime($("#automatic-break-time").value);
+     familySettings.projects_enabled = $("#projects-enabled").checked;
+     familySettings.default_project_id = familySettings.projects_enabled && $("#default-project").value
+       ? $("#default-project").value
+--- a/src/calculations.mjs
++++ b/src/calculations.mjs
+@@ -277,31 +277,38 @@
+   return events.some((event) => event?.type === "pause" || event?.type === "resume");
+ }
+ 
+-function normalizedBreakStart(value = "13:00") {
+-  const match = /^(\d{1,2})(?::(\d{1,2}))?$/.exec(String(value || "").trim());
+-  if (!match) return { hours: 13, minutes: 0 };
+-  const hours = Number(match[1]);
+-  const minutes = Number(match[2] || 0);
+-  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+-    return { hours: 13, minutes: 0 };
+-  }
++export function normalizeBreakStartTime(value, fallback = "13:00") {
++  const text = String(value ?? "").trim();
++  const match = /^(?:([01]?\d|2[0-3])(?::([0-5]\d))?)$/.exec(text);
++  if (!match) return fallback;
++  return `${String(Number(match[1])).padStart(2, "0")}:${match[2] || "00"}`;
++}
++
++function parsedBreakStart(value) {
++  const normalized = normalizeBreakStartTime(value);
++  const [hours, minutes] = normalized.split(":").map(Number);
+   return { hours, minutes };
+ }
+ 
+-function implicitBreakSeconds(events, result, targetMinutes, defaultBreakMinutes, now, defaultBreakStart = "13:00") {
++function automaticBreakWindow(events, result, defaultBreakMinutes, now, automaticBreakTime) {
+   const configuredSeconds = Math.max(0, Number(defaultBreakMinutes) || 0) * 60;
+-  if (!configuredSeconds || !result.firstEntry || manualPauseWasRecorded(events)) return 0;
+-  if (result.state === "finished") return Math.min(configuredSeconds, result.workedSeconds);
+-  if (!['working', 'paused'].includes(result.state)) return 0;
++  if (!configuredSeconds || !result.firstEntry || manualPauseWasRecorded(events)) return null;
+ 
+   const current = now instanceof Date ? now : new Date(now);
+   const scheduled = new Date(result.firstEntry);
+-  const breakStart = normalizedBreakStart(defaultBreakStart);
+-  scheduled.setHours(breakStart.hours, breakStart.minutes, 0, 0);
+-  if (scheduled <= result.firstEntry) {
+-    scheduled.setTime(result.firstEntry.getTime() + Math.max(1, Math.floor(targetMinutes / 2)) * 60000);
+-  }
+-  return Math.max(0, Math.min(configuredSeconds, Math.floor((current - scheduled) / 1000)));
++  const start = parsedBreakStart(automaticBreakTime);
++  scheduled.setHours(start.hours, start.minutes, 0, 0);
++  const end = new Date(scheduled.getTime() + configuredSeconds * 1000);
++  const effectiveNow = result.state === "finished" && result.lastExit ? result.lastExit : current;
++  const effectiveStart = new Date(Math.max(scheduled.getTime(), result.firstEntry.getTime()));
++  const applicableSeconds = Math.max(0, Math.floor((end - effectiveStart) / 1000));
++  const appliedSeconds = Math.max(0, Math.min(applicableSeconds, Math.floor((effectiveNow - effectiveStart) / 1000)));
++  return {
++    start: scheduled,
++    end,
++    appliedSeconds,
++    active: result.state === "working" && current >= effectiveStart && current < end
++  };
+ }
+ 
+ export function calculateDayWithBreakPolicy(
+@@ -310,10 +317,11 @@
+   overtimeThreshold = 10,
+   defaultBreakMinutes = 30,
+   now = new Date(),
+-  defaultBreakStart = "13:00"
++  automaticBreakTime = "13:00"
+ ) {
+   const raw = calculateDay(events, targetMinutes, overtimeThreshold, now);
+-  const defaultBreakSeconds = implicitBreakSeconds(events, raw, targetMinutes, defaultBreakMinutes, now, defaultBreakStart);
++  const automaticBreak = automaticBreakWindow(events, raw, defaultBreakMinutes, now, automaticBreakTime);
++  const defaultBreakSeconds = automaticBreak?.appliedSeconds || 0;
+   const workedSeconds = Math.max(0, raw.workedSeconds - defaultBreakSeconds);
+   const pausedSeconds = raw.pausedSeconds + defaultBreakSeconds;
+   const workedMinutes = Math.floor(workedSeconds / 60);
+@@ -333,7 +341,10 @@
+     remainingMinutes: Math.max(0, targetMinutes - workedMinutes),
+     remainingSeconds: Math.max(0, targetMinutes * 60 - workedSeconds),
+     breakSource: manualPauseWasRecorded(events) ? "manual" : "default",
+-    defaultBreakAppliedSeconds: defaultBreakSeconds
++    defaultBreakAppliedSeconds: defaultBreakSeconds,
++    automaticPauseActive: automaticBreak?.active === true,
++    automaticPauseStart: automaticBreak?.start || null,
++    automaticPauseEnd: automaticBreak?.end || null
+   };
+ }
+ 

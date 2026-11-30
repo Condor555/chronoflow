@@ -1,0 +1,31 @@
+✔ Calendario oggi Smart: la Home riaperta resta Smart (1.008142ms)
+✔ Calendario oggi Trasferta: il refresh resta Trasferta (38.407125ms)
+✔ una vecchia modalità effettiva senza attività non sovrascrive la pianificazione odierna (2.000484ms)
+✔ dopo l’ingresso la modalità effettiva torna prioritaria (0.203321ms)
+✔ gli eventi storici superati non fanno risultare iniziata la giornata (0.154529ms)
+✔ senza pianificazione la Home usa Ufficio (0.137392ms)
+✔ cambio Home Smart -> Ufficio aggiorna la stessa giornata (0.169834ms)
+✔ una sessione sincronizzata non sovrascrive modifiche locali in coda (0.144038ms)
+✔ Impostazioni espone un solo campo accessibile per l’orario pausa pranzo (1.868056ms)
+✔ parser accetta ore intere e HH:MM e mantiene fallback 13:00 (0.297423ms)
+✔ il valore viene normalizzato, caricato e salvato in family_settings (0.670476ms)
+✔ calculateTrackedDay usa realmente l’orario salvato (0.258781ms)
+✔ pausa configurata 12:45–13:15 arresta il netto e poi lo riavvia (0.747884ms)
+✔ pausa manuale sostituisce l’automatica senza doppio conteggio (0.26015ms)
+✔ uscita prevista continua a includere la durata pausa configurata (0.649156ms)
+✔ Home blocca una seconda pausa durante/dopo la pausa configurata (0.30356ms)
+✔ layout resta mobile e il campo usa la griglia fluida esistente (0.744414ms)
+✔ patch funzionale non introduce riferimenti bootstrap, auth o worker (1.764148ms)
+✔ una commessa senza ore riceve il 100% del lavorato (1.751281ms)
+✔ due commesse senza ore ricevono 50% e 50% (0.21038ms)
+✔ tre commesse dividono tutto il lavorato senza perdere minuti (0.433271ms)
+✔ le ore manuali sono specifiche per ogni commessa (0.434876ms)
+✔ l’automatico senza orario lavorato non crea allocazioni fittizie (0.556594ms)
+ℹ tests 23
+ℹ suites 0
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 470.867126
