@@ -1,75 +1,80 @@
-# Chrono Flow 3.3.6 — mobile/iPhone
+<div align="center">
 
-La build 3.3.6 aggiunge una Home compatta per smartphone, safe area iOS completa e mantiene la pausa automatica configurabile. Consulta `docs/NOTE_RILASCIO_3.3.6.md` per installazione e collaudo.
+# Chrono Flow
 
----
+**Il tuo tempo di lavoro, finalmente sotto controllo.**
 
-# Chrono Flow 3.2.1 — Home approvata e Impostazioni progressive
+Organizza giornate in ufficio, smart working e trasferta; registra pause e orari, pianifica il calendario e consulta riepiloghi e saldi personali. Chrono Flow è una web app installabile, pensata per accompagnarti dal telefono al desktop.
 
-La shell e il design system restano quelli ripristinati dalla 2.9.4, mentre la Home usa la superficie profonda già approvata: gradiente per modalità, decorazione circolare soft e nuova uscita Smart automatica integrata.
+[Funzionalità](#funzionalità) · [Avvio rapido](#avvio-rapido) · [Tecnologie](#tecnologie)
 
-Le Impostazioni sono organizzate in otto macro-sezioni single-open con sintesi a card chiusa. Tutti i 52 controlli dati della build precedente sono conservati; opzioni rare e tecniche sono state spostate in sottosezioni Avanzate chiuse di default.
+</div>
 
-La condivisione calendario non partecipa alla validazione del salvataggio generale: l’email viene controllata solo con **Invita**. Il toggle mostra **Condivisione attiva** o **Condivisione non attiva**; quando è OFF, inviti e permessi vengono sospesi e nascosti senza cancellare accessi, storico o inviti esistenti.
+## Perché Chrono Flow
 
-- Specifica e verifica: `docs/HOME_SETTINGS_UX_3.2.1.md`
-- Installazione: `docs/INSTALLAZIONE_PATCH_3.2.1.md`
-- Matrice funzionale: `docs/FUNCTIONAL_MATRIX_2.9.4_CURRENT.md`
-- Evidenze render: `tests/render-output/`
+- **Una giornata chiara:** registra entrata, pausa e uscita e controlla ore lavorate, uscita prevista e straordinario.
+- **Modalità flessibili:** gestisci ufficio, smart working, trasferte, assenze e relative regole personali.
+- **Calendario e riepiloghi:** pianifica i giorni e consulta lo storico, le assenze e i saldi configurati.
+- **Attività per commessa:** attiva la funzione per associare il tempo lavorato ai tuoi progetti.
+- **Condivisione con privacy:** invita altri account a consultare un calendario condiviso in sola lettura e scegli quali informazioni rendere visibili.
+- **Installabile e utilizzabile offline:** esperienza PWA con service worker e icone per i dispositivi compatibili.
+- **Dati personali:** accesso account e sincronizzazione cloud tramite Supabase; backup JSON per esportare e importare i propri dati.
 
----
+> Le regole su orari, assenze e spettanze sono configurabili e servono a organizzare i dati personali. Verifica sempre i conteggi rispetto alle policy e agli accordi applicabili al tuo caso.
 
-Chrono Flow 3.0.0 — Condivisione calendario
+## Avvio rapido
 
-Questa release aggiunge la condivisione del calendario con utenti specifici, in sola lettura, senza esporre direttamente le tabelle personali.
+### Usa l’app pubblicata
 
-## Funzioni
+Apri la pagina GitHub Pages configurata per questa repository. Se il progetto Supabase non è configurato, l’app mostra la schermata di configurazione.
 
-- attivazione e sospensione globale della condivisione;
-- inviti indirizzati all'email dell'account Chrono Flow;
-- accettazione, rifiuto, annullamento e revoca in app;
-- privacy selettiva: per default è condivisa soltanto la modalità `Ufficio`, `Smart Working` o `Trasferta`;
-- stato generico `Assente` attivabile separatamente;
-- orari, straordinari, buoni pasto, ferie residue, causali dettagliate, note e dati sui figli disattivati per default;
-- `Calendario → Il mio / Condivisi / Confronta`;
-- calendario mensile di una singola persona;
-- confronto settimanale mobile-first a card;
-- modello `space + membership` predisposto per gruppi/famiglie;
-- accesso solo dopo login e RLS Supabase;
-- pill modalità riallineate alla palette delle card timer, senza cambiare gradienti, decorazioni o logiche del timer.
+### Esegui una copia locale
 
-## Architettura privacy
+1. Clona la repository.
+2. Configura Supabase (necessario per account e sincronizzazione): crea un progetto, esegui [`supabase/schema.sql`](supabase/schema.sql) nel SQL Editor e imposta URL e chiave pubblica in `src/config.js`. **Non inserire mai una Service Role Key nel frontend.**
+3. Avvia un server HTTP dalla cartella del progetto e apri l’indirizzo locale nel browser. Per esempio:
 
-`cf_calendar_entries` è una proiezione privata del proprietario. I viewer non ricevono `SELECT` diretto. La funzione `cf_get_shared_calendar` verifica, nell'ordine:
+   ```bash
+   python3 -m http.server 8000
+   ```
 
-1. sessione autenticata;
-2. membership attiva;
-3. condivisione globale attiva;
-4. intervallo massimo di 400 giorni;
-5. preferenze campo per campo.
+   Poi visita `http://localhost:8000`.
 
-I campi disattivati vengono trasformati in `NULL` dentro il database, prima della risposta. Le policy RLS impediscono di aggirare la funzione con PostgREST.
+La Publishable/anon key è destinata all’uso client; la sicurezza dei dati dipende anche dalle policy RLS del database. Non rimuovere o allargare tali policy senza averne verificato l’impatto.
 
-## Installazione completa
+## Sviluppo e test
 
-1. Conserva una copia del tuo `src/config.js` già configurato.
-2. Carica tutti i file di questa repository su GitHub.
-3. Ripristina nel nuovo `src/config.js` il Project URL e la Publishable/Anon Key.
-4. In Supabase apri **SQL Editor → New query**, incolla `supabase/migrations/20261126_001_calendar_sharing.sql` ed esegui **Run**.
-5. Attendi GitHub Pages, chiudi la PWA e riaprila.
-6. Accedi con due account diversi e completa il collaudo descritto in `docs/INSTALLAZIONE_BROWSER.md`.
-
-## Patch dalla 2.9.4
-
-Usa il pacchetto `chrono-flow-v3.0.0-PATCH-from-2.9.4.zip`. Non contiene `src/config.js` né altri file dichiarati invariati. Leggi prima `PATCH_MANIFEST.md` e `docs/INSTALLAZIONE_BROWSER.md`.
-
-> Nota di integrazione: la proiezione deve essere aggiornata quando la baseline salva o importa giornate. Il metodo `mapChronoDaysToProjection()` normalizza i record 2.9.4 e `upsertProjection()` li invia alla tabella privata. La repository completa mostra l'integrazione nel modulo applicativo; per un merge manuale vedere `docs/INTEGRAZIONE_BASELINE_2.9.4.md`.
-
-## Test
+Richiede Node.js per i controlli automatizzati. Dalla radice del progetto:
 
 ```bash
 npm test
 npm run check
 ```
 
-Il test DOM reale è `tests/home-theme.browser.html`: servilo tramite HTTP e aprilo in un browser. L'attributo `data-result="passed"` viene impostato solo se tutte le modalità superano i controlli computed-style e contrasto WCAG.
+Sono inoltre disponibili script dedicati in `package.json` per test statici, responsive, autenticazione, deploy statico e verifiche end-to-end. Alcuni test live possono richiedere configurazione e servizi esterni.
+
+## Tecnologie
+
+- JavaScript ES modules, HTML e CSS
+- Supabase Auth e PostgreSQL con Row Level Security
+- Progressive Web App: Web App Manifest e Service Worker
+- Test con Node.js; alcuni test end-to-end sono in Python
+
+## Struttura
+
+```text
+index.html, styles.css   interfaccia dell’app
+src/                     logica applicativa e moduli
+icons/                   icone PWA
+supabase/                schema, migrazioni e verifiche SQL
+tests/                   test automatici e verifiche end-to-end
+docs/                    guide, note tecniche e report
+```
+
+## Privacy e sicurezza
+
+Consulta [`SECURITY.md`](SECURITY.md) per segnalare problemi di sicurezza. La condivisione calendario è progettata per essere in sola lettura e basata sulle policy del database; configura e verifica le policy Supabase prima di esporre un’istanza con dati reali.
+
+## Licenza
+
+Distribuito con licenza [MIT](LICENSE).
