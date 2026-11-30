@@ -1,6 +1,6 @@
 {
   "name": "chrono-flow",
-  "version": "3.4.3",
+  "version": "3.4.3-hotfix.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,8 @@
     "test:calendar-live": "node tests/e2e-calendar-sharing-live.mjs",
     "test:current": "node --test tests/hardening-v3.4.3.test.mjs tests/security-contract-v3.4.0.test.mjs tests/calendar-sharing-v3.4.0.test.mjs tests/home-daily-entry-v3.4.1.test.mjs tests/allocation-modal-v3.4.2.test.mjs tests/day-source-of-truth.test.mjs tests/project-allocation-policy.test.mjs",
     "test:static": "node --test tests/hardening-v3.4.3.test.mjs tests/security-contract-v3.4.0.test.mjs",
-    "test:responsive": "node tests/responsive-matrix-v3.4.3.mjs"
+    "test:responsive": "node tests/responsive-matrix-v3.4.3.mjs",
+    "test:bootstrap": "node --test tests/bootstrap-recovery-v3.4.3.1.test.mjs",
+    "check:hotfix": "node --check src/app.v3.4.3.1.mjs && node --check src/app.js && node --check src/supabase-loader.v3.4.3.1.mjs && node --check src/supabase-client.v3.0.3.mjs && node --check src/bootstrap-session.v3.4.3.1.mjs && node --check sw.v3.4.3.1.js && npm run test:bootstrap && node --test tests/day-source-of-truth.test.mjs tests/project-allocation-policy.test.mjs"
   }
 }

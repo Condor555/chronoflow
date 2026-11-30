@@ -1,13 +1,12 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm';
 import * as config from '../config.js';
+import { loadSupabaseModule, SUPABASE_CLIENT_LOAD_TIMEOUT_MS, SUPABASE_MODULE_URL } from './supabase-loader.v3.4.3.1.mjs';
+
+export { SUPABASE_CLIENT_LOAD_TIMEOUT_MS, SUPABASE_MODULE_URL };
 
 /**
  * Contratto Chrono Flow 2.9.4:
  * - SUPABASE_URL
  * - SUPABASE_PUBLISHABLE_KEY
- *
- * Non rinomina e non richiede nuove credenziali. L'import namespace evita
- * dipendenze da export non previsti dalla configurazione baseline.
  */
 export function readSupabaseConfig(source = config) {
   const rawUrl = source?.SUPABASE_URL;
@@ -19,8 +18,6 @@ export function readSupabaseConfig(source = config) {
 }
 
 function isUsableConfig({ url, publishableKey }) {
-  // Le nuove chiavi Supabase `sb_publishable_…` sono opache: non sono JWT e
-  // non devono essere rifiutate in base a prefisso, lunghezza o contenuto.
   return /^https:\/\/[^\s/]+\.supabase\.co$/i.test(url)
     && publishableKey.length > 0;
 }
@@ -29,9 +26,9 @@ export function hasSupabaseConfig(source = config) {
   return isUsableConfig(readSupabaseConfig(source));
 }
 
-export function createConfiguredSupabaseClient(source = config, factory = createClient) {
+export function createConfiguredSupabaseClient(source = config, factory) {
   const normalized = readSupabaseConfig(source);
-  if (!isUsableConfig(normalized)) return null;
+  if (!isUsableConfig(normalized) || typeof factory !== 'function') return null;
   return factory(normalized.url, normalized.publishableKey, {
     auth: {
       persistSession: true,
@@ -41,4 +38,27 @@ export function createConfiguredSupabaseClient(source = config, factory = create
   });
 }
 
-export const supabase = createConfiguredSupabaseClient();
+let clientPromise = null;
+
+export async function getConfiguredSupabaseClient(source = config, {
+  importer = (url) => import(url),
+  timeoutMs = SUPABASE_CLIENT_LOAD_TIMEOUT_MS
+} = {}) {
+  if (!hasSupabaseConfig(source)) return null;
+  if (!clientPromise) {
+    clientPromise = loadSupabaseModule({ importer, timeoutMs, url: SUPABASE_MODULE_URL })
+      .then((module) => {
+        if (typeof module?.createClient !== 'function') throw new Error('Il modulo Supabase non espone createClient.');
+        return createConfiguredSupabaseClient(source, module.createClient);
+      })
+      .catch((error) => {
+        clientPromise = null;
+        throw error;
+      });
+  }
+  return clientPromise;
+}
+
+export function resetSupabaseClientForTests() {
+  clientPromise = null;
+}

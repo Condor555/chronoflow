@@ -1,0 +1,627 @@
+--- a/index.html
++++ b/index.html
+@@ -1,5 +1,5 @@
+ <!doctype html>
+-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3">
++<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.1">
+ <head>
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+@@ -1200,6 +1200,6 @@
+   </div>
+   <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+ 
+-  <script type="module" src="src/app.v3.4.3.mjs"></script>
++  <script type="module" src="src/app.v3.4.3.1.mjs"></script>
+ </body>
+ </html>
+--- a/sw.js
++++ b/sw.js
+@@ -1 +1 @@
+-importScripts('./sw.v3.4.3.js');
++importScripts('./sw.v3.4.3.1.js');
+--- /dev/null
++++ b/sw.v3.4.3.1.js
+@@ -0,0 +1,117 @@
++const CACHE = 'chrono-flow-v3.4.3.1-bootstrap-recovery';
++const APP_SHELL = [
++  './',
++  './index.html',
++  './styles.css?v=3.4.3',
++  './manifest.webmanifest',
++  './icons/icon.svg',
++  './icons/icon-192.png',
++  './icons/icon-512.png',
++  './src/app.v3.4.3.1.mjs',
++  './src/app.js?v=3.4.3.1',
++  './src/config.js?v=3.0.3',
++  './src/supabase-client.v3.0.3.mjs',
++  './src/supabase-loader.v3.4.3.1.mjs',
++  './src/bootstrap-session.v3.4.3.1.mjs',
++  './src/calculations.mjs',
++  './src/home-display.mjs',
++  './src/live-clock.mjs',
++  './src/migration.mjs',
++  './src/pwa-install.mjs',
++  './src/smart-auto-exit.mjs',
++  './src/project-allocation-policy.mjs',
++  './src/allocation-dialog-policy.mjs',
++  './src/day-source-of-truth.mjs',
++  './src/calendar-date.mjs',
++  './src/calendar-record.v3.0.5.mjs',
++  './src/calendar-privacy.v3.0.5.mjs',
++  './src/calendar-sharing.v3.0.5.mjs',
++  './src/calendar-sharing-view.v3.0.5.mjs',
++  './src/calendar-invitation-inbox.mjs',
++  './src/stale-shell-recovery.v3.2.1.mjs'
++];
++
++const CORE_SHELL = [
++  './index.html',
++  './styles.css?v=3.4.3',
++  './src/app.v3.4.3.1.mjs',
++  './src/app.js?v=3.4.3.1',
++  './src/supabase-client.v3.0.3.mjs',
++  './src/bootstrap-session.v3.4.3.1.mjs'
++];
++
++self.addEventListener('install', (event) => {
++  self.skipWaiting();
++  event.waitUntil((async () => {
++    const cache = await caches.open(CACHE);
++    // La shell critica è atomica. Un asset opzionale mancante non deve più
++    // impedire l'installazione del worker correttivo.
++    await cache.addAll(CORE_SHELL);
++    const optional = APP_SHELL.filter((asset) => !CORE_SHELL.includes(asset));
++    await Promise.allSettled(optional.map((asset) => cache.add(asset)));
++  })());
++});
++
++self.addEventListener('activate', (event) => {
++  event.waitUntil((async () => {
++    const keys = await caches.keys();
++    await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
++    if ('navigationPreload' in self.registration) await self.registration.navigationPreload.disable();
++    await self.clients.claim();
++  })());
++});
++
++async function networkFirst(request) {
++  const cache = await caches.open(CACHE);
++  try {
++    const response = await fetch(new Request(request, { cache: 'reload' }));
++    if (response.ok) await cache.put(request, response.clone());
++    return response;
++  } catch (error) {
++    const cached = await cache.match(request);
++    if (cached) return cached;
++    throw error;
++  }
++}
++
++async function navigationResponse(event) {
++  try {
++    const preloaded = await event.preloadResponse;
++    if (preloaded) return preloaded;
++  } catch (error) {
++    console.warn('[Chrono Flow] navigation preload unavailable', error);
++  }
++  return networkFirst(event.request);
++}
++
++self.addEventListener('fetch', (event) => {
++  if (event.request.method !== 'GET') return;
++  const url = new URL(event.request.url);
++  const local = url.origin === self.location.origin;
++  const codeOrStyle = local && /\.(?:css|m?js)$/.test(url.pathname);
++  if (event.request.mode === 'navigate') {
++    event.respondWith(navigationResponse(event));
++    return;
++  }
++  if (codeOrStyle) {
++    event.respondWith(networkFirst(event.request));
++    return;
++  }
++  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
++});
++
++
++self.addEventListener('notificationclick', (event) => {
++  event.notification.close();
++  const target = event.notification.data?.url || './';
++  event.waitUntil((async () => {
++    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
++    const existing = windows.find((client) => 'focus' in client);
++    if (existing) {
++      await existing.focus();
++      if ('navigate' in existing) await existing.navigate(target);
++      return;
++    }
++    if (self.clients.openWindow) await self.clients.openWindow(target);
++  })());
++});
+--- a/src/app.js
++++ b/src/app.js
+@@ -39,7 +39,8 @@
+   isIosDevice,
+   isStandaloneMode
+ } from "./pwa-install.mjs";
+-import { supabase, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
++import { getConfiguredSupabaseClient, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
++import { settleInitialSession } from "./bootstrap-session.v3.4.3.1.mjs";
+ import {
+   formatAutomaticExitTime,
+   reconcileSmartAutomaticExit,
+@@ -70,6 +71,8 @@
+ const configured = hasSupabaseConfig();
+ const NETWORK_TIMEOUT_MS = 12000;
+ const NETWORK_RETRY_DELAYS = [350, 900];
++const SESSION_RESTORE_TIMEOUT_MS = 8000;
++const INITIAL_DATA_TIMEOUT_MS = 10000;
+ 
+ function preferredScrollBehavior() {
+   return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
+@@ -192,7 +195,8 @@
+   calendarInvitationInbox: null,
+   calendarInvitationInboxLoading: null,
+   calendarInvitationRefreshTimer: null,
+-  pendingSignOutMode: null
++  pendingSignOutMode: null,
++  sessionLoadPromise: null
+ };
+ 
+ const homeClock = createLiveClock({ tick: renderTodayTick, intervalMs: 1000 });
+@@ -4376,6 +4380,22 @@
+   await performSignOut({ removeDeviceData });
+ }
+ 
++function revealApplicationShell() {
++  $("#loading-view").hidden = true;
++  $("#auth-view").hidden = true;
++  $("#configuration-view").hidden = true;
++  $("#app-shell").hidden = false;
++  renderMonthSelector("calendar", state.calendarMonth);
++  renderMonthSelector("summary", state.summaryMonth);
++  $("#bulk-start").value ||= isoDateLocal();
++  $("#bulk-end").value ||= isoDateLocal();
++  renderAccount();
++  state.calendarScope = "mine";
++  showScreen("today");
++  syncHomeClock();
++  updateSyncStatus();
++}
++
+ async function loadApplication(user) {
+   state.user = user;
+   state.days.clear();
+@@ -4388,36 +4408,31 @@
+   state.summaryYearLoading = false;
+   loadLocalCache();
+   loadProjectCache();
++  // Una sessione locale valida deve arrivare subito alla Home. I dati remoti
++  // vengono poi riconciliati con un limite temporale e non possono più tenere
++  // prigioniera la schermata di bootstrap.
++  revealApplicationShell();
+   try {
+-    await fetchProfile();
+-    await Promise.all([
+-      refreshTodayFromCloud({ render: false }),
+-      fetchMonth(state.calendarMonth),
+-      fetchChildSicknessUsage(),
+-      fetchSundayHolidayRecoveryUsage(),
+-      projectsEnabled() ? fetchProjectData({
+-        start: `${state.calendarMonth.getFullYear()}-01-01`,
+-        end: `${state.calendarMonth.getFullYear()}-12-31`
+-      }) : Promise.resolve()
+-    ]);
++    await withTimeout((async () => {
++      await fetchProfile();
++      await Promise.all([
++        refreshTodayFromCloud({ render: false }),
++        fetchMonth(state.calendarMonth),
++        fetchChildSicknessUsage(),
++        fetchSundayHolidayRecoveryUsage(),
++        projectsEnabled() ? fetchProjectData({
++          start: `${state.calendarMonth.getFullYear()}-01-01`,
++          end: `${state.calendarMonth.getFullYear()}-12-31`
++        }) : Promise.resolve()
++      ]);
++    })(), INITIAL_DATA_TIMEOUT_MS, "Caricamento dati iniziali");
++    renderCurrentViews();
++    renderAccount();
+   } catch (error) {
+     if (!state.days.size) {
+       showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
+     }
+   }
+-  $("#loading-view").hidden = true;
+-  $("#auth-view").hidden = true;
+-  $("#configuration-view").hidden = true;
+-  $("#app-shell").hidden = false;
+-  renderMonthSelector("calendar", state.calendarMonth);
+-  renderMonthSelector("summary", state.summaryMonth);
+-  $("#bulk-start").value ||= isoDateLocal();
+-  $("#bulk-end").value ||= isoDateLocal();
+-  renderAccount();
+-  state.calendarScope = "mine";
+-  showScreen("today");
+-  syncHomeClock();
+-  updateSyncStatus();
+   flushQueue();
+   flushProjectQueue();
+   offerLegacyMigration();
+@@ -4426,7 +4441,21 @@
+   ensureCalendarInvitationInbox().catch(() => {});
+ }
+ 
+-function showAuth() {
++function ensureApplicationLoaded(user) {
++  if (!user) return Promise.resolve();
++  if (state.user?.id === user.id && !$("#app-shell").hidden) return Promise.resolve();
++  if (!state.sessionLoadPromise) {
++    state.sessionLoadPromise = loadApplication(user)
++      .catch((error) => {
++        console.error("[Chrono Flow] caricamento sessione", error);
++        showAuth({ message: "Sessione ripristinata, ma i dati non sono disponibili. Riprova ad accedere." });
++      })
++      .finally(() => { state.sessionLoadPromise = null; });
++  }
++  return state.sessionLoadPromise;
++}
++
++function showAuth({ message = "" } = {}) {
+   homeClock.stop();
+   state.calendarSharingView?.destroy();
+   state.calendarSharingView = null;
+@@ -4455,6 +4484,10 @@
+   $("#app-shell").hidden = true;
+   $("#configuration-view").hidden = true;
+   $("#auth-view").hidden = false;
++  if (message) {
++    $("#auth-error").textContent = message;
++    $("#auth-error").hidden = false;
++  }
+   $("#email").focus();
+ }
+ 
+@@ -4521,64 +4554,105 @@
+     window.location.reload();
+   });
+   navigator.serviceWorker
+-    .register("./sw.v3.4.3.js", { updateViaCache: "none" })
++    .register("./sw.v3.4.3.1.js", { updateViaCache: "none" })
+     .then((registration) => registration.update())
+     .catch(() => {});
+ }
+ 
+ async function initialize() {
+-  updateVisualViewportHeight();
+-  window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
+-  window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
+-  bindEvents();
+-  setupInstallExperience();
+-  if (!configured || !supabase) {
+-    $("#loading-view").hidden = true;
+-    $("#configuration-view").hidden = false;
+-    return;
+-  }
+-  state.supabase = supabase;
+-  state.supabase.auth.onAuthStateChange((event, session) => {
+-    if (event === "INITIAL_SESSION") return;
+-    if (event === "SIGNED_OUT") {
+-      showAuth();
+-      return;
++  try {
++    updateVisualViewportHeight();
++    window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
++    window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
++    bindEvents();
++    setupInstallExperience();
++    // Aggiorna la shell anche se il CDN o il ripristino sessione non rispondono.
++    registerServiceWorker();
++
++    if (!configured) {
++      $("#loading-view").hidden = true;
++      $("#configuration-view").hidden = false;
++      return { destination: "configuration" };
++    }
++
++    try {
++      state.supabase = await getConfiguredSupabaseClient(undefined, { timeoutMs: SESSION_RESTORE_TIMEOUT_MS });
++    } catch (error) {
++      console.error("[Chrono Flow] client Supabase non caricato", error);
++      showAuth({ message: "Servizio di accesso temporaneamente non disponibile. Ricarica l’app quando sei online." });
++      $("#auth-submit").disabled = true;
++      return { destination: "login", error };
+     }
+-    if (!session?.user) return;
+-    window.setTimeout(async () => {
+-      if (session.user.id !== state.user?.id) await loadApplication(session.user);
+-      if (event === "PASSWORD_RECOVERY") {
+-        showScreen("settings");
+-        showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
+-        $("#new-password").focus();
++
++    if (!state.supabase) {
++      $("#loading-view").hidden = true;
++      $("#configuration-view").hidden = false;
++      return { destination: "configuration" };
++    }
++
++    state.supabase.auth.onAuthStateChange((event, session) => {
++      if (event === "SIGNED_OUT") {
++        showAuth();
++        return;
+       }
+-    }, 0);
+-  });
+-  const { data, error } = await state.supabase.auth.getSession();
+-  if (error) showToast(friendlyError(error));
+-  if (data?.session?.user) await loadApplication(data.session.user);
+-  else showAuth();
+-  registerServiceWorker();
+-  document.addEventListener("visibilitychange", () => {
+-    syncHomeClock();
+-    if (!document.hidden) {
++      if (!session?.user) {
++        if (event === "INITIAL_SESSION" && !state.user) showAuth();
++        return;
++      }
++      window.setTimeout(async () => {
++        await ensureApplicationLoaded(session.user);
++        if (event === "PASSWORD_RECOVERY") {
++          showScreen("settings");
++          showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
++          $("#new-password").focus();
++        }
++      }, 0);
++    });
++
++    const outcome = await settleInitialSession({
++      auth: state.supabase.auth,
++      timeoutMs: SESSION_RESTORE_TIMEOUT_MS,
++      onAuthenticated: ensureApplicationLoaded,
++      onUnauthenticated: () => {
++        if (!state.user) showAuth();
++      },
++      onError: (error) => {
++        console.warn("[Chrono Flow] ripristino sessione non completato", error);
++        if (!state.user) showAuth({ message: "Non è stato possibile ripristinare la sessione. Puoi accedere di nuovo." });
++      }
++    });
++
++    document.addEventListener("visibilitychange", () => {
++      syncHomeClock();
++      if (!document.hidden) {
++        syncAnnualSettingsYearAfterRollover();
++        void refreshTodayFromCloud().catch(() => {});
++        refreshCalendarInvitationInbox();
++      }
++    });
++    window.addEventListener("pageshow", () => {
++      syncHomeClock();
+       syncAnnualSettingsYearAfterRollover();
+       void refreshTodayFromCloud().catch(() => {});
+       refreshCalendarInvitationInbox();
++    });
++    window.addEventListener("focus", () => {
++      syncHomeClock();
++      void refreshTodayFromCloud().catch(() => {});
++      refreshCalendarInvitationInbox();
++    });
++    window.addEventListener("pagehide", () => homeClock.stop());
++    return outcome;
++  } catch (error) {
++    console.error("[Chrono Flow] bootstrap interrotto", error);
++    showAuth({ message: "Avvio non completato. Ricarica l’app oppure accedi di nuovo." });
++    return { destination: "login", error };
++  } finally {
++    // Ultima garanzia: nessun errore inatteso può lasciare visibile lo spinner.
++    if (!$("#loading-view").hidden) {
++      showAuth({ message: "Avvio non completato. Puoi accedere di nuovo." });
+     }
+-  });
+-  window.addEventListener("pageshow", () => {
+-    syncHomeClock();
+-    syncAnnualSettingsYearAfterRollover();
+-    void refreshTodayFromCloud().catch(() => {});
+-    refreshCalendarInvitationInbox();
+-  });
+-  window.addEventListener("focus", () => {
+-    syncHomeClock();
+-    void refreshTodayFromCloud().catch(() => {});
+-    refreshCalendarInvitationInbox();
+-  });
+-  window.addEventListener("pagehide", () => homeClock.stop());
++  }
+ }
+ 
+ function bindEvents() {
+@@ -5224,4 +5298,4 @@
+   window.addEventListener("offline", () => updateSyncStatus());
+ }
+ 
+-initialize();
++export { initialize };
+--- /dev/null
++++ b/src/app.v3.4.3.1.mjs
+@@ -0,0 +1,36 @@
++// Immutable corrective entry for Chrono Flow 3.4.3.1.
++// It owns the final bootstrap watchdog, so even a module-load failure cannot
++// leave “Verifica dell’accesso in corso…” visible forever.
++const BOOTSTRAP_WATCHDOG_MS = 15000;
++
++function forceLoginFallback(message) {
++  const loading = document.querySelector('#loading-view');
++  const auth = document.querySelector('#auth-view');
++  const configuration = document.querySelector('#configuration-view');
++  const shell = document.querySelector('#app-shell');
++  const error = document.querySelector('#auth-error');
++  if (!loading || loading.hidden) return;
++  loading.hidden = true;
++  if (configuration) configuration.hidden = true;
++  if (shell) shell.hidden = true;
++  if (auth) auth.hidden = false;
++  if (error) {
++    error.textContent = message;
++    error.hidden = false;
++  }
++}
++
++const watchdog = window.setTimeout(() => {
++  forceLoginFallback('Avvio scaduto. Ricarica l’app oppure accedi di nuovo.');
++}, BOOTSTRAP_WATCHDOG_MS);
++
++try {
++  const { initialize } = await import('./app.js?v=3.4.3.1');
++  await initialize();
++} catch (error) {
++  console.error('[Chrono Flow] entry bootstrap', error);
++  forceLoginFallback('Avvio non completato. Ricarica l’app quando sei online.');
++} finally {
++  window.clearTimeout(watchdog);
++  forceLoginFallback('Avvio non completato. Puoi accedere di nuovo.');
++}
+--- /dev/null
++++ b/src/bootstrap-session.v3.4.3.1.mjs
+@@ -0,0 +1,44 @@
++export class BootstrapTimeoutError extends Error {
++  constructor(label = 'Ripristino sessione', timeoutMs = 8000) {
++    super(`${label}: timeout dopo ${timeoutMs} ms`);
++    this.name = 'BootstrapTimeoutError';
++    this.code = 'BOOTSTRAP_TIMEOUT';
++  }
++}
++
++export function deadline(promise, timeoutMs = 8000, label = 'Ripristino sessione') {
++  let timer;
++  const timeout = new Promise((_, reject) => {
++    timer = setTimeout(() => reject(new BootstrapTimeoutError(label, timeoutMs)), timeoutMs);
++  });
++  return Promise.race([Promise.resolve(promise), timeout])
++    .finally(() => clearTimeout(timer));
++}
++
++/**
++ * Termina sempre il bootstrap iniziale in uno dei due stati visibili:
++ * authenticated -> Home; unauthenticated/error/timeout -> Login.
++ */
++export async function settleInitialSession({
++  auth,
++  onAuthenticated,
++  onUnauthenticated,
++  onError = () => {},
++  timeoutMs = 8000
++}) {
++  try {
++    const result = await deadline(auth.getSession(), timeoutMs, 'Ripristino sessione');
++    if (result?.error) throw result.error;
++    const user = result?.data?.session?.user || null;
++    if (user) {
++      await onAuthenticated(user);
++      return { destination: 'home', user, error: null };
++    }
++    await onUnauthenticated();
++    return { destination: 'login', user: null, error: null };
++  } catch (error) {
++    await onError(error);
++    await onUnauthenticated(error);
++    return { destination: 'login', user: null, error };
++  }
++}
+--- /dev/null
++++ b/src/supabase-loader.v3.4.3.1.mjs
+@@ -0,0 +1,24 @@
++// Endpoint identico alla baseline 3.4.2 funzionante. Il caricamento è ora
++// dinamico e limitato nel tempo: un errore CDN non blocca il modulo app.
++export const SUPABASE_MODULE_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
++export const SUPABASE_CLIENT_LOAD_TIMEOUT_MS = 8000;
++
++function loadDeadline(promise, timeoutMs) {
++  let timer;
++  const timeout = new Promise((_, reject) => {
++    timer = setTimeout(() => reject(new Error(`Caricamento client Supabase: timeout dopo ${timeoutMs} ms`)), timeoutMs);
++  });
++  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
++}
++
++export async function loadSupabaseModule({
++  importer = (url) => import(url),
++  timeoutMs = SUPABASE_CLIENT_LOAD_TIMEOUT_MS,
++  url = SUPABASE_MODULE_URL
++} = {}) {
++  const module = await loadDeadline(importer(url), timeoutMs);
++  if (typeof module?.createClient !== 'function') {
++    throw new Error('Il modulo Supabase non espone createClient.');
++  }
++  return module;
++}
+--- a/src/supabase-client.v3.0.3.mjs
++++ b/src/supabase-client.v3.0.3.mjs
+@@ -1,13 +1,12 @@
+-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm';
+ import * as config from '../config.js';
++import { loadSupabaseModule, SUPABASE_CLIENT_LOAD_TIMEOUT_MS, SUPABASE_MODULE_URL } from './supabase-loader.v3.4.3.1.mjs';
++
++export { SUPABASE_CLIENT_LOAD_TIMEOUT_MS, SUPABASE_MODULE_URL };
+ 
+ /**
+  * Contratto Chrono Flow 2.9.4:
+  * - SUPABASE_URL
+  * - SUPABASE_PUBLISHABLE_KEY
+- *
+- * Non rinomina e non richiede nuove credenziali. L'import namespace evita
+- * dipendenze da export non previsti dalla configurazione baseline.
+  */
+ export function readSupabaseConfig(source = config) {
+   const rawUrl = source?.SUPABASE_URL;
+@@ -19,8 +18,6 @@
+ }
+ 
+ function isUsableConfig({ url, publishableKey }) {
+-  // Le nuove chiavi Supabase `sb_publishable_…` sono opache: non sono JWT e
+-  // non devono essere rifiutate in base a prefisso, lunghezza o contenuto.
+   return /^https:\/\/[^\s/]+\.supabase\.co$/i.test(url)
+     && publishableKey.length > 0;
+ }
+@@ -29,9 +26,9 @@
+   return isUsableConfig(readSupabaseConfig(source));
+ }
+ 
+-export function createConfiguredSupabaseClient(source = config, factory = createClient) {
++export function createConfiguredSupabaseClient(source = config, factory) {
+   const normalized = readSupabaseConfig(source);
+-  if (!isUsableConfig(normalized)) return null;
++  if (!isUsableConfig(normalized) || typeof factory !== 'function') return null;
+   return factory(normalized.url, normalized.publishableKey, {
+     auth: {
+       persistSession: true,
+@@ -41,4 +38,27 @@
+   });
+ }
+ 
+-export const supabase = createConfiguredSupabaseClient();
++let clientPromise = null;
++
++export async function getConfiguredSupabaseClient(source = config, {
++  importer = (url) => import(url),
++  timeoutMs = SUPABASE_CLIENT_LOAD_TIMEOUT_MS
++} = {}) {
++  if (!hasSupabaseConfig(source)) return null;
++  if (!clientPromise) {
++    clientPromise = loadSupabaseModule({ importer, timeoutMs, url: SUPABASE_MODULE_URL })
++      .then((module) => {
++        if (typeof module?.createClient !== 'function') throw new Error('Il modulo Supabase non espone createClient.');
++        return createConfiguredSupabaseClient(source, module.createClient);
++      })
++      .catch((error) => {
++        clientPromise = null;
++        throw error;
++      });
++  }
++  return clientPromise;
++}
++
++export function resetSupabaseClientForTests() {
++  clientPromise = null;
++}

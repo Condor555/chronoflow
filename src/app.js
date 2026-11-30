@@ -39,7 +39,8 @@ import {
   isIosDevice,
   isStandaloneMode
 } from "./pwa-install.mjs";
-import { supabase, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
+import { getConfiguredSupabaseClient, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
+import { settleInitialSession } from "./bootstrap-session.v3.4.3.1.mjs";
 import {
   formatAutomaticExitTime,
   reconcileSmartAutomaticExit,
@@ -70,6 +71,8 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 const configured = hasSupabaseConfig();
 const NETWORK_TIMEOUT_MS = 12000;
 const NETWORK_RETRY_DELAYS = [350, 900];
+const SESSION_RESTORE_TIMEOUT_MS = 8000;
+const INITIAL_DATA_TIMEOUT_MS = 10000;
 
 function preferredScrollBehavior() {
   return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
@@ -192,7 +195,8 @@ const state = {
   calendarInvitationInbox: null,
   calendarInvitationInboxLoading: null,
   calendarInvitationRefreshTimer: null,
-  pendingSignOutMode: null
+  pendingSignOutMode: null,
+  sessionLoadPromise: null
 };
 
 const homeClock = createLiveClock({ tick: renderTodayTick, intervalMs: 1000 });
@@ -4376,35 +4380,7 @@ async function requestSignOut({ removeDeviceData = false } = {}) {
   await performSignOut({ removeDeviceData });
 }
 
-async function loadApplication(user) {
-  state.user = user;
-  state.days.clear();
-  state.projects.clear();
-  state.allocations.clear();
-  state.projectDataLoaded = false;
-  state.summaryYearDays = [];
-  state.summaryPreviousYearDays = [];
-  state.summaryYearLoaded = null;
-  state.summaryYearLoading = false;
-  loadLocalCache();
-  loadProjectCache();
-  try {
-    await fetchProfile();
-    await Promise.all([
-      refreshTodayFromCloud({ render: false }),
-      fetchMonth(state.calendarMonth),
-      fetchChildSicknessUsage(),
-      fetchSundayHolidayRecoveryUsage(),
-      projectsEnabled() ? fetchProjectData({
-        start: `${state.calendarMonth.getFullYear()}-01-01`,
-        end: `${state.calendarMonth.getFullYear()}-12-31`
-      }) : Promise.resolve()
-    ]);
-  } catch (error) {
-    if (!state.days.size) {
-      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
-    }
-  }
+function revealApplicationShell() {
   $("#loading-view").hidden = true;
   $("#auth-view").hidden = true;
   $("#configuration-view").hidden = true;
@@ -4418,6 +4394,45 @@ async function loadApplication(user) {
   showScreen("today");
   syncHomeClock();
   updateSyncStatus();
+}
+
+async function loadApplication(user) {
+  state.user = user;
+  state.days.clear();
+  state.projects.clear();
+  state.allocations.clear();
+  state.projectDataLoaded = false;
+  state.summaryYearDays = [];
+  state.summaryPreviousYearDays = [];
+  state.summaryYearLoaded = null;
+  state.summaryYearLoading = false;
+  loadLocalCache();
+  loadProjectCache();
+  // Una sessione locale valida deve arrivare subito alla Home. I dati remoti
+  // vengono poi riconciliati con un limite temporale e non possono più tenere
+  // prigioniera la schermata di bootstrap.
+  revealApplicationShell();
+  try {
+    await withTimeout((async () => {
+      await fetchProfile();
+      await Promise.all([
+        refreshTodayFromCloud({ render: false }),
+        fetchMonth(state.calendarMonth),
+        fetchChildSicknessUsage(),
+        fetchSundayHolidayRecoveryUsage(),
+        projectsEnabled() ? fetchProjectData({
+          start: `${state.calendarMonth.getFullYear()}-01-01`,
+          end: `${state.calendarMonth.getFullYear()}-12-31`
+        }) : Promise.resolve()
+      ]);
+    })(), INITIAL_DATA_TIMEOUT_MS, "Caricamento dati iniziali");
+    renderCurrentViews();
+    renderAccount();
+  } catch (error) {
+    if (!state.days.size) {
+      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
+    }
+  }
   flushQueue();
   flushProjectQueue();
   offerLegacyMigration();
@@ -4426,7 +4441,21 @@ async function loadApplication(user) {
   ensureCalendarInvitationInbox().catch(() => {});
 }
 
-function showAuth() {
+function ensureApplicationLoaded(user) {
+  if (!user) return Promise.resolve();
+  if (state.user?.id === user.id && !$("#app-shell").hidden) return Promise.resolve();
+  if (!state.sessionLoadPromise) {
+    state.sessionLoadPromise = loadApplication(user)
+      .catch((error) => {
+        console.error("[Chrono Flow] caricamento sessione", error);
+        showAuth({ message: "Sessione ripristinata, ma i dati non sono disponibili. Riprova ad accedere." });
+      })
+      .finally(() => { state.sessionLoadPromise = null; });
+  }
+  return state.sessionLoadPromise;
+}
+
+function showAuth({ message = "" } = {}) {
   homeClock.stop();
   state.calendarSharingView?.destroy();
   state.calendarSharingView = null;
@@ -4455,6 +4484,10 @@ function showAuth() {
   $("#app-shell").hidden = true;
   $("#configuration-view").hidden = true;
   $("#auth-view").hidden = false;
+  if (message) {
+    $("#auth-error").textContent = message;
+    $("#auth-error").hidden = false;
+  }
   $("#email").focus();
 }
 
@@ -4521,64 +4554,105 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.3.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.3.1.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
 
 async function initialize() {
-  updateVisualViewportHeight();
-  window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
-  window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
-  bindEvents();
-  setupInstallExperience();
-  if (!configured || !supabase) {
-    $("#loading-view").hidden = true;
-    $("#configuration-view").hidden = false;
-    return;
-  }
-  state.supabase = supabase;
-  state.supabase.auth.onAuthStateChange((event, session) => {
-    if (event === "INITIAL_SESSION") return;
-    if (event === "SIGNED_OUT") {
-      showAuth();
-      return;
+  try {
+    updateVisualViewportHeight();
+    window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
+    window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
+    bindEvents();
+    setupInstallExperience();
+    // Aggiorna la shell anche se il CDN o il ripristino sessione non rispondono.
+    registerServiceWorker();
+
+    if (!configured) {
+      $("#loading-view").hidden = true;
+      $("#configuration-view").hidden = false;
+      return { destination: "configuration" };
     }
-    if (!session?.user) return;
-    window.setTimeout(async () => {
-      if (session.user.id !== state.user?.id) await loadApplication(session.user);
-      if (event === "PASSWORD_RECOVERY") {
-        showScreen("settings");
-        showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
-        $("#new-password").focus();
+
+    try {
+      state.supabase = await getConfiguredSupabaseClient(undefined, { timeoutMs: SESSION_RESTORE_TIMEOUT_MS });
+    } catch (error) {
+      console.error("[Chrono Flow] client Supabase non caricato", error);
+      showAuth({ message: "Servizio di accesso temporaneamente non disponibile. Ricarica l’app quando sei online." });
+      $("#auth-submit").disabled = true;
+      return { destination: "login", error };
+    }
+
+    if (!state.supabase) {
+      $("#loading-view").hidden = true;
+      $("#configuration-view").hidden = false;
+      return { destination: "configuration" };
+    }
+
+    state.supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        showAuth();
+        return;
       }
-    }, 0);
-  });
-  const { data, error } = await state.supabase.auth.getSession();
-  if (error) showToast(friendlyError(error));
-  if (data?.session?.user) await loadApplication(data.session.user);
-  else showAuth();
-  registerServiceWorker();
-  document.addEventListener("visibilitychange", () => {
-    syncHomeClock();
-    if (!document.hidden) {
+      if (!session?.user) {
+        if (event === "INITIAL_SESSION" && !state.user) showAuth();
+        return;
+      }
+      window.setTimeout(async () => {
+        await ensureApplicationLoaded(session.user);
+        if (event === "PASSWORD_RECOVERY") {
+          showScreen("settings");
+          showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
+          $("#new-password").focus();
+        }
+      }, 0);
+    });
+
+    const outcome = await settleInitialSession({
+      auth: state.supabase.auth,
+      timeoutMs: SESSION_RESTORE_TIMEOUT_MS,
+      onAuthenticated: ensureApplicationLoaded,
+      onUnauthenticated: () => {
+        if (!state.user) showAuth();
+      },
+      onError: (error) => {
+        console.warn("[Chrono Flow] ripristino sessione non completato", error);
+        if (!state.user) showAuth({ message: "Non è stato possibile ripristinare la sessione. Puoi accedere di nuovo." });
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      syncHomeClock();
+      if (!document.hidden) {
+        syncAnnualSettingsYearAfterRollover();
+        void refreshTodayFromCloud().catch(() => {});
+        refreshCalendarInvitationInbox();
+      }
+    });
+    window.addEventListener("pageshow", () => {
+      syncHomeClock();
       syncAnnualSettingsYearAfterRollover();
       void refreshTodayFromCloud().catch(() => {});
       refreshCalendarInvitationInbox();
+    });
+    window.addEventListener("focus", () => {
+      syncHomeClock();
+      void refreshTodayFromCloud().catch(() => {});
+      refreshCalendarInvitationInbox();
+    });
+    window.addEventListener("pagehide", () => homeClock.stop());
+    return outcome;
+  } catch (error) {
+    console.error("[Chrono Flow] bootstrap interrotto", error);
+    showAuth({ message: "Avvio non completato. Ricarica l’app oppure accedi di nuovo." });
+    return { destination: "login", error };
+  } finally {
+    // Ultima garanzia: nessun errore inatteso può lasciare visibile lo spinner.
+    if (!$("#loading-view").hidden) {
+      showAuth({ message: "Avvio non completato. Puoi accedere di nuovo." });
     }
-  });
-  window.addEventListener("pageshow", () => {
-    syncHomeClock();
-    syncAnnualSettingsYearAfterRollover();
-    void refreshTodayFromCloud().catch(() => {});
-    refreshCalendarInvitationInbox();
-  });
-  window.addEventListener("focus", () => {
-    syncHomeClock();
-    void refreshTodayFromCloud().catch(() => {});
-    refreshCalendarInvitationInbox();
-  });
-  window.addEventListener("pagehide", () => homeClock.stop());
+  }
 }
 
 function bindEvents() {
@@ -5224,4 +5298,4 @@ function bindEvents() {
   window.addEventListener("offline", () => updateSyncStatus());
 }
 
-initialize();
+export { initialize };
