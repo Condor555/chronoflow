@@ -14,6 +14,16 @@ const SETTING_LABELS = {
   share_children_info: ['Informazioni sui figli', 'Dato familiare: condividilo solo se necessario.', false]
 };
 
+const INVITATION_STATUS = {
+  unregistered: ['Utente non registrato', 'unregistered'],
+  pending: ['In attesa', 'pending'],
+  accepted: ['Attivo', 'active'],
+  rejected: ['Rifiutato', 'rejected'],
+  cancelled: ['Annullato', 'cancelled'],
+  expired: ['Scaduto', 'expired'],
+  revoked: ['Revocato', 'revoked']
+};
+
 const esc = (value) => String(value ?? '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
@@ -27,6 +37,27 @@ function monthGrid(year, month) {
 
 function personName(calendar) {
   return calendar?.owner_display_name || calendar?.name || calendar?.owner_email_masked || 'Calendario condiviso';
+}
+
+function invitationStatus(status) {
+  return INVITATION_STATUS[status] || [String(status || 'Sconosciuto'), 'unknown'];
+}
+
+function latestInvitationPerEmail(invitations) {
+  const seen = new Set();
+  return (Array.isArray(invitations) ? invitations : []).filter((invitation) => {
+    const key = normalizeEmail(invitation?.invitee_email);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function sharedInformation(settings = {}) {
+  const labels = Object.entries(SETTING_LABELS)
+    .filter(([key]) => settings?.[key] === true)
+    .map(([, [label]]) => label);
+  return labels.length ? labels.join(', ') : 'Nessuna informazione finché il mittente non abilita i permessi';
 }
 
 function modeBadge(value) {
@@ -241,7 +272,7 @@ export class CalendarSharingView {
     const selected = this.state.calendars.find((item) => item.space_id === this.state.selectedSpace);
     return `
       ${invitations.length ? `<section class="notice-card"><h2>Inviti ricevuti</h2>${invitations.map((invite) => `
-        <div class="invite-row"><div><strong>${esc(invite.owner_display_name)}</strong><small>Vuole condividere il suo calendario con te.</small></div>
+        <div class="invite-row"><div><strong>${esc(invite.owner_display_name)}</strong><small>${esc(invite.owner_email_masked || '')}</small><small>Calendario: ${esc(invite.calendar_name || 'Il mio calendario')}</small><small>Informazioni condivise: ${esc(sharedInformation(invite.sharing_settings))}</small></div>
         <div class="row-actions"><button data-invite-response="accept" data-id="${esc(invite.id)}">Accetta</button><button class="secondary" data-invite-response="reject" data-id="${esc(invite.id)}">Rifiuta</button></div></div>`).join('')}</section>` : ''}
       ${this.state.calendars.length ? `
         <label class="field"><span>Calendario di</span><select id="shared-person-select">
@@ -274,17 +305,40 @@ export class CalendarSharingView {
     const dashboard = this.state.dashboard || {};
     const settings = { ...DEFAULT_SHARING_SETTINGS, ...(dashboard.settings || {}) };
     const members = dashboard.members || [];
-    const invitations = dashboard.invitations || [];
+    const invitations = latestInvitationPerEmail(dashboard.invitations);
     const enabled = dashboard.space?.is_enabled === true;
+    const peopleRows = invitations.map((invite) => {
+      const [statusLabel, statusClass] = invitationStatus(invite.status);
+      const member = members.find((item) => item.invitation_id === invite.id || item.id === invite.member_id);
+      const title = invite.invitee_display_name || invite.invitee_email;
+      const email = invite.invitee_email && title !== invite.invitee_email
+        ? `<small>${esc(invite.invitee_email)}</small>` : '';
+      let actions = '';
+      if (invite.status === 'pending') {
+        actions = `<button class="secondary" data-cancel-invite="${esc(invite.id)}">Annulla invito</button>`;
+      } else if (invite.status === 'unregistered') {
+        actions = `<button class="secondary" data-retry-invite data-email="${esc(invite.invitee_email)}">Verifica di nuovo</button><button class="secondary" data-cancel-invite="${esc(invite.id)}">Rimuovi</button>`;
+      } else if (invite.status === 'accepted' && (invite.member_id || member?.id)) {
+        actions = `<button class="danger secondary" data-revoke="${esc(invite.member_id || member.id)}">Revoca accesso</button>`;
+      } else if (['rejected', 'cancelled', 'expired', 'revoked'].includes(invite.status)) {
+        actions = `<button class="secondary" data-retry-invite data-email="${esc(invite.invitee_email)}">Invita di nuovo</button>`;
+      }
+      return `<div class="member-row invitation-status-row"><div><strong>${esc(title)}</strong>${email}<span class="invitation-status ${esc(statusClass)}">${esc(statusLabel)}</span></div><div class="row-actions">${actions}</div></div>`;
+    });
+    const representedMembers = new Set(invitations.map((invite) => invite.id));
+    members.filter((member) => !representedMembers.has(member.invitation_id)).forEach((member) => {
+      peopleRows.push(`<div class="member-row invitation-status-row"><div><strong>${esc(member.display_name || member.email_masked)}</strong><small>${esc(member.email_masked || '')}</small><span class="invitation-status active">Attivo</span></div><button class="danger secondary" data-revoke="${esc(member.id)}">Revoca accesso</button></div>`);
+    });
+    const peopleSection = `<section class="settings-card"><h2>Persone e inviti</h2><p>Email, persona e stato vengono riletti da Supabase a ogni apertura.</p>${peopleRows.length ? peopleRows.join('') : '<p class="muted">Nessun invito o accesso.</p>'}</section>`;
     const activeControls = enabled ? `
       <section class="settings-card"><h2>Invita una persona</h2><p>L’indirizzo deve corrispondere all’account Chrono Flow del destinatario.</p>
         <form id="invite-form" class="inline-form" novalidate><label class="sr-only" for="invite-email">Email</label><input id="invite-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="nome@esempio.it" aria-describedby="invite-email-error" required><button type="submit">Invita</button><p id="invite-email-error" class="form-error inline-form-error" role="alert" hidden></p></form>
+        <p class="field-hint">La verifica è puntuale e protetta: Chrono Flow non espone l’elenco degli account.</p>
       </section>
       <form id="privacy-form" class="settings-card"><div class="card-heading"><div><h2>Informazioni condivise</h2><p>Solo la modalità di lavoro è attiva per default.</p></div><button type="submit">Salva</button></div>
         <div class="privacy-list">${Object.entries(SETTING_LABELS).map(([key, [label, hint, recommended]]) => `<label class="switch-row ${!recommended ? 'sensitive' : ''}"><span><strong>${esc(label)}</strong><small>${esc(hint)}</small></span><input type="checkbox" name="${key}" ${settings[key] ? 'checked' : ''}></label>`).join('')}</div>
       </form>
-      <section class="settings-card"><h2>Accessi attivi</h2>${members.length ? members.map((member) => `<div class="member-row"><div><strong>${esc(member.display_name || member.email_masked)}</strong><small>Sola lettura</small></div><button class="danger secondary" data-revoke="${esc(member.id)}">Revoca</button></div>`).join('') : '<p class="muted">Nessuna persona ha accesso.</p>'}</section>
-      <section class="settings-card"><h2>Inviti inviati</h2>${invitations.length ? invitations.map((invite) => `<div class="member-row"><div><strong>${esc(invite.invitee_email)}</strong><small>${invite.status === 'pending' ? 'In attesa' : esc(invite.status)}</small></div>${invite.status === 'pending' ? `<button class="secondary" data-cancel-invite="${esc(invite.id)}">Annulla</button>` : ''}</div>`).join('') : '<p class="muted">Nessun invito.</p>'}</section>` : `
+      ` : `
       <section class="settings-card sharing-paused" role="status">
         <h2>Inviti e permessi sospesi</h2>
         <p>Riattiva la condivisione per invitare persone o modificare i permessi. Gli accessi e gli inviti già registrati restano conservati.</p>
@@ -295,7 +349,7 @@ export class CalendarSharingView {
       <section class="settings-card emphasis">
         <label class="switch-row"><span><strong>${enabled ? 'Condivisione attiva' : 'Condivisione non attiva'}</strong><small>${enabled ? 'Disattivandola, tutti gli accessi vengono sospesi immediatamente.' : 'Inviti e permessi sono sospesi; storico e inviti restano conservati.'}</small></span><input type="checkbox" id="sharing-enabled" ${enabled ? 'checked' : ''}></label>
       </section>
-      ${activeControls}`;
+      ${activeControls}${peopleSection}`;
   }
 
   async onClick(event) {
@@ -308,6 +362,11 @@ export class CalendarSharingView {
     if (button.dataset.inviteResponse) return this.run(async () => { await this.service.respondInvitation(button.dataset.id, button.dataset.inviteResponse === 'accept'); await this.reloadData(); });
     if (button.dataset.revoke) return this.run(async () => { await this.service.revoke(button.dataset.revoke); this.announce('Accesso revocato.'); await this.reloadData(); });
     if (button.dataset.cancelInvite) return this.run(async () => { await this.service.cancelInvitation(button.dataset.cancelInvite); this.announce('Invito annullato.'); await this.reloadData(); });
+    if (button.dataset.retryInvite !== undefined) return this.run(async () => {
+      const result = await this.service.invite(button.dataset.email);
+      this.announce(result.status === 'unregistered' ? 'Utente non registrato. Nessun accesso è stato creato.' : 'Invito salvato. Stato: In attesa.');
+      await this.reloadData();
+    });
   }
 
   async onChange(event) {
@@ -346,7 +405,20 @@ export class CalendarSharingView {
       }
       input?.removeAttribute('aria-invalid');
       if (error) { error.hidden = true; error.textContent = ''; }
-      return this.run(async () => { await this.service.invite(email); this.announce('Invito creato.'); await this.reloadData(); });
+      return this.run(async () => {
+        const result = await this.service.invite(email);
+        if (result.status === 'unregistered') {
+          this.announce('Utente non registrato. Nessun accesso è stato creato.', 'error');
+        } else if (result.status === 'accepted') {
+          this.announce('Questa persona ha già un accesso attivo.');
+        } else if (result.duplicate) {
+          this.announce('Esiste già un invito in attesa per questa email.');
+        } else {
+          this.announce('Invito salvato. Stato: In attesa.');
+        }
+        event.target.reset();
+        await this.reloadData();
+      });
     }
     if (event.target.id === 'privacy-form') {
       event.preventDefault();

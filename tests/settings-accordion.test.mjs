@@ -85,11 +85,12 @@ test('salvataggio generale e invito sono flussi indipendenti', () => {
   assert.match(sharingView, /event\.target\.id === 'invite-form'/);
 });
 
-test('Condivisione OFF cambia label e nasconde inviti e permessi senza cancellarli', () => {
+test('Condivisione OFF sospende nuovi inviti ma conserva e mostra gli stati esistenti', () => {
   assert.match(sharingView, /enabled \? 'Condivisione attiva' : 'Condivisione non attiva'/);
   assert.match(sharingView, /const activeControls = enabled \?/);
   assert.match(sharingView, /Inviti e permessi sospesi/);
   assert.match(sharingView, /Gli accessi e gli inviti già registrati restano conservati/);
+  assert.match(sharingView, /Persone e inviti/);
   assert.match(sharingView, /space\?\.is_enabled !== true/);
   assert.doesNotMatch(sharingView, /deleteInvitation|deleteMember|clearInvitations/);
 });

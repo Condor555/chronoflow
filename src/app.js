@@ -86,7 +86,6 @@ const DEFAULT_PROFILE = {
       smart: false,
       travel: false
     },
-    pause_start_time: "13:00",
     projects_enabled: false,
     default_project_id: null,
     contract_settings: {
@@ -139,7 +138,10 @@ const state = {
   calendarSharingView: null,
   calendarSharingLoading: null,
   calendarSharingSettingsView: null,
-  calendarSharingSettingsLoading: null
+  calendarSharingSettingsLoading: null,
+  calendarInvitationInbox: null,
+  calendarInvitationInboxLoading: null,
+  calendarInvitationRefreshTimer: null
 };
 
 const homeClock = createLiveClock({ tick: renderTodayTick, intervalMs: 1000 });
@@ -248,7 +250,6 @@ function normalizeFamilySettings(value) {
       smart: input.overtime_settings?.smart === true,
       travel: input.overtime_settings?.travel === true
     },
-    pause_start_time: normalizePauseStartTime(input.pause_start_time) || "13:00",
     projects_enabled: input.projects_enabled === true,
     default_project_id: typeof input.default_project_id === "string" ? input.default_project_id : null,
     contract_settings: {
@@ -579,10 +580,14 @@ function notificationPreferences() {
     return {
       enabled: Boolean(stored.enabled),
       leadMinutes: clampInt(stored.leadMinutes, 0, 120, 0),
-      notifiedEntry: typeof stored.notifiedEntry === "string" ? stored.notifiedEntry : ""
+      notifiedEntry: typeof stored.notifiedEntry === "string" ? stored.notifiedEntry : "",
+      calendarInvites: stored.calendarInvites !== false,
+      notifiedInvitationIds: Array.isArray(stored.notifiedInvitationIds)
+        ? stored.notifiedInvitationIds.filter((value) => typeof value === "string").slice(-100)
+        : []
     };
   } catch {
-    return { enabled: false, leadMinutes: 0, notifiedEntry: "" };
+    return { enabled: false, leadMinutes: 0, notifiedEntry: "", calendarInvites: true, notifiedInvitationIds: [] };
   }
 }
 
@@ -596,47 +601,6 @@ function overtimeSettings() {
   return normalizeFamilySettings(state.profile.family_settings).overtime_settings;
 }
 
-function normalizePauseStartTime(value) {
-  const match = /^(\d{1,2})(?::(\d{1,2}))?$/.exec(String(value || "").trim());
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2] || 0);
-  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
-}
-
-function pauseStartTime() {
-  return normalizeFamilySettings(state.profile.family_settings).pause_start_time || "13:00";
-}
-
-function automaticBreakWindow(day, effectiveType, now = new Date()) {
-  const breakMinutes = breakForType(state.profile, effectiveType);
-  const events = (Array.isArray(day?.events) ? day.events : [])
-    .filter((event) => event && !event.superseded && event.at)
-    .sort((left, right) => new Date(left.at) - new Date(right.at));
-  const manual = events.some((event) => event.type === "pause" || event.type === "resume");
-  const entryEvent = events.find((event) => event.type === "entry");
-  const entry = entryEvent ? new Date(entryEvent.at) : null;
-  if (manual || !entry || Number.isNaN(entry.getTime()) || breakMinutes <= 0) return { status: manual ? "manual" : "none" };
-  const [hours, minutes] = pauseStartTime().split(":").map(Number);
-  const start = new Date(entry);
-  start.setHours(hours, minutes, 0, 0);
-  if (start <= entry) start.setTime(entry.getTime() + Math.max(1, Math.floor(state.profile.target_minutes / 2)) * 60000);
-  const end = new Date(start.getTime() + breakMinutes * 60000);
-  const current = now instanceof Date ? now : new Date(now);
-  return {
-    status: current < start ? "before" : current < end ? "during" : "after",
-    start,
-    end,
-    minutes: breakMinutes
-  };
-}
-
-function shortClock(value) {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) return "—";
-  return `${String(value.getHours()).padStart(2, "0")}:${String(value.getMinutes()).padStart(2, "0")}`;
-}
-
 function calculateTrackedDay(day, now = new Date()) {
   const effectiveType = day.actual_type || day.planned_type || "office";
   return calculateDayWithPolicies(
@@ -646,8 +610,7 @@ function calculateTrackedDay(day, now = new Date()) {
     effectiveType,
     overtimeSettings(),
     breakForType(state.profile, effectiveType),
-    now,
-    pauseStartTime()
+    now
   );
 }
 
@@ -1338,6 +1301,86 @@ async function ensureCalendarSharingSettingsView() {
   return state.calendarSharingSettingsLoading;
 }
 
+async function showCalendarInvitationNotification(invitation) {
+  if (!invitation?.id || !("Notification" in window) || Notification.permission !== "granted") return false;
+  const preferences = notificationPreferences();
+  if (!preferences.calendarInvites || preferences.notifiedInvitationIds.includes(invitation.id)) return false;
+  const title = "Chrono Flow · Invito calendario";
+  const body = `${invitation.owner_display_name || "Un utente Chrono Flow"} vuole condividere il calendario con te.`;
+  try {
+    if ("serviceWorker" in navigator) {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.showNotification(title, {
+        body,
+        icon: "./icons/icon-192.png",
+        badge: "./icons/icon-192.png",
+        tag: `chrono-flow-calendar-invite-${invitation.id}`,
+        renotify: false,
+        data: { url: `${location.pathname}#calendar-invitations` }
+      });
+    } else {
+      new Notification(title, { body, icon: "./icons/icon-192.png", tag: `chrono-flow-calendar-invite-${invitation.id}` });
+    }
+    saveNotificationPreferences({
+      notifiedInvitationIds: [...preferences.notifiedInvitationIds, invitation.id].slice(-100)
+    });
+    return true;
+  } catch (error) {
+    console.warn("[Chrono Flow] notifica invito calendario non mostrata", error);
+    return false;
+  }
+}
+
+function scheduleCalendarInvitationRefresh() {
+  window.clearInterval(state.calendarInvitationRefreshTimer);
+  state.calendarInvitationRefreshTimer = window.setInterval(() => {
+    if (!document.hidden && navigator.onLine) {
+      state.calendarInvitationInbox?.refresh().catch(() => {});
+      state.calendarSharingSettingsView?.refresh?.().catch(() => {});
+    }
+  }, 60000);
+}
+
+async function ensureCalendarInvitationInbox() {
+  if (!state.user) return null;
+  if (state.calendarInvitationInbox) return state.calendarInvitationInbox;
+  if (state.calendarInvitationInboxLoading) return state.calendarInvitationInboxLoading;
+  const root = $("#calendar-invitation-inbox");
+  state.calendarInvitationInboxLoading = (async () => {
+    const [{ CalendarInvitationInbox }, service] = await Promise.all([
+      import("./calendar-invitation-inbox.mjs"),
+      calendarSharingService()
+    ]);
+    const inbox = new CalendarInvitationInbox(root, service, {
+      announce: (message, kind) => showToast(message, null, kind === "error"),
+      onInvitations: async (invitations) => {
+        for (const invitation of invitations) await showCalendarInvitationNotification(invitation);
+      },
+      onChanged: async () => {
+        await Promise.all([
+          state.calendarSharingView?.refresh?.(),
+          state.calendarSharingSettingsView?.refresh?.()
+        ].filter(Boolean));
+      }
+    });
+    state.calendarInvitationInbox = inbox;
+    await inbox.init();
+    scheduleCalendarInvitationRefresh();
+    return inbox;
+  })().catch((error) => {
+    console.warn("[Chrono Flow] inbox inviti calendario non disponibile", error);
+    return null;
+  }).finally(() => { state.calendarInvitationInboxLoading = null; });
+  return state.calendarInvitationInboxLoading;
+}
+
+function refreshCalendarInvitationInbox() {
+  if (!state.user || document.hidden || !navigator.onLine) return;
+  if (state.calendarInvitationInbox) state.calendarInvitationInbox.refresh().catch(() => {});
+  else ensureCalendarInvitationInbox().catch(() => {});
+  state.calendarSharingSettingsView?.refresh?.().catch(() => {});
+}
+
 async function setCalendarScope(scope, { section = "shared" } = {}) {
   const selected = scope === "shared" ? "shared" : "mine";
   state.calendarScope = selected;
@@ -1593,7 +1636,6 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
   const primary = $("#primary-action");
   const exit = $("#exit-action");
   const autoExitNote = $("#smart-auto-exit-note");
-  const automaticBreak = automaticBreakWindow(day, effectiveType, new Date());
   primary.disabled = effectiveType === "absence";
   exit.hidden = !isLive || effectiveType === "absence" || autoExit.automatic;
   autoExitNote.hidden = !autoExit.automatic || !autoExit.autoExitAt;
@@ -1613,14 +1655,10 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
     $("#work-main-value").textContent = "—";
     $("#work-main-caption").textContent = "Registra l’entrata quando inizi.";
     primary.textContent = "Registra entrata";
-    primary.disabled = false;
   } else if (result.state === "working") {
-    const automaticBreakLocked = automaticBreak.status === "during" || automaticBreak.status === "after";
-    $("#work-state-label").textContent = automaticBreak.status === "during"
-      ? "Pausa automatica in corso"
-      : scheduleComplete
+    $("#work-state-label").textContent = scheduleComplete
       ? "Orario completato"
-      : automaticBreak.status === "after" || result.defaultBreakAppliedSeconds > 0 ? "Pausa standard applicata" : "Stai lavorando";
+      : result.defaultBreakAppliedSeconds > 0 ? "Pausa predefinita applicata" : "Stai lavorando";
     $("#work-main-value").textContent = secondsToDuration(displayedWorkedSeconds);
     $("#work-main-caption").textContent = scheduleComplete
       ? result.overtimeSeconds > 0
@@ -1628,15 +1666,10 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
         : autoExit.automatic
           ? "Monte ore completato. La giornata viene chiusa automaticamente."
           : "Hai completato il monte ore previsto."
-      : automaticBreak.status === "during"
-        ? `Riprende alle ${shortClock(automaticBreak.end)}. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
       : result.defaultBreakAppliedSeconds > 0
-        ? `Pausa standard applicata. Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
+        ? `${autoExit.automatic ? "La pausa configurata determina l’uscita automatica. " : "La pausa configurata è inclusa. "}Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`
         : `Restano ${secondsToDuration(result.remainingSeconds)} di lavoro.`;
-    primary.textContent = automaticBreak.status === "during"
-      ? "Pausa automatica in corso"
-      : automaticBreak.status === "after" ? "Pausa già applicata" : "Inizia pausa";
-    primary.disabled = automaticBreakLocked;
+    primary.textContent = "Inizia pausa";
   } else if (result.state === "paused") {
     $("#work-state-label").textContent = "Pausa in corso";
     $("#work-main-value").textContent = secondsToDuration(result.pausedSeconds);
@@ -1644,7 +1677,6 @@ function updateTodayLiveDisplay(day, effectiveType, result, forecast) {
       ? `Monte ore completato · lavorate ${secondsToDuration(displayedWorkedSeconds)}.`
       : `Lavorate ${secondsToDuration(displayedWorkedSeconds)} · restano ${secondsToDuration(result.remainingSeconds)}.`;
     primary.textContent = "Termina pausa";
-    primary.disabled = false;
   } else {
     $("#work-state-label").textContent = "Giornata conclusa";
     $("#work-main-value").textContent = formatTime(result.lastExit);
@@ -3591,8 +3623,7 @@ function setSettingsSummary(id, text) {
 function updateSettingsSummaries() {
   const hours = clampInt($("#target-hours")?.value, 1, 15, 7);
   const minutes = clampInt($("#target-minutes")?.value, 0, 59, 36);
-  const configuredPauseStart = normalizePauseStartTime($("#pause-start-time")?.value) || pauseStartTime();
-  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pausa automatica ${configuredPauseStart} · durate ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
+  setSettingsSummary("profile-settings-summary", `${hours}h ${String(minutes).padStart(2, "0")}m · pause ${clampInt($("#office-break")?.value, 0, 240, 30)}/${clampInt($("#smart-break")?.value, 0, 240, 60)}/${clampInt($("#travel-break")?.value, 0, 240, 30)} min`);
   const modeLabels = [["#mode-office", "Ufficio"], ["#mode-smart", "Smart"], ["#mode-travel", "Trasferta"], ["#mode-saturday", "Sabato"]]
     .filter(([selector]) => $(selector)?.checked).map(([, label]) => label);
   const smartOvertime = $("#overtime-smart")?.checked ? "Smart con straordinario" : "Smart con uscita automatica";
@@ -3603,9 +3634,10 @@ function updateSettingsSummaries() {
     ["#ticket-office", "Ufficio"], ["#ticket-smart", "Smart"], ["#ticket-travel", "Trasferta"]
   ].filter(([selector]) => $(selector)?.checked).map(([, label]) => label);
   setSettingsSummary("ticket-settings-summary", ticketLabels.length ? `Attivi: ${ticketLabels.join(", ")}` : "Nessun buono automatico");
-  setSettingsSummary("notification-settings-summary", $("#exit-notification-enabled")?.checked
-    ? `Attiva · ${$("#exit-notification-lead")?.selectedOptions?.[0]?.textContent || "orario previsto"}`
-    : "Disattivata");
+  const notificationLabels = [];
+  if ($("#exit-notification-enabled")?.checked) notificationLabels.push(`Uscita · ${$("#exit-notification-lead")?.selectedOptions?.[0]?.textContent || "orario previsto"}`);
+  if ($("#calendar-invitation-notification-enabled")?.checked) notificationLabels.push("Inviti calendario");
+  setSettingsSummary("notification-settings-summary", notificationLabels.length ? notificationLabels.join(" · ") : "Disattivate");
   const projectsOn = $("#projects-enabled")?.checked;
   const activeProjects = [...state.projects.values()].filter((project) => project.is_active).length;
   setSettingsSummary("project-settings-summary", projectsOn
@@ -3828,7 +3860,6 @@ async function setProjectActive(projectId, active) {
 function renderSettings() {
   const profile = state.profile;
   $("#settings-name").value = profile.display_name || "";
-  $("#pause-start-time").value = pauseStartTime();
   $("#target-hours").value = Math.floor(profile.target_minutes / 60);
   $("#target-minutes").value = profile.target_minutes % 60;
   $("#office-break").value = profile.office_break_minutes;
@@ -3869,6 +3900,7 @@ function renderSettings() {
   const notification = notificationPreferences();
   $("#exit-notification-enabled").checked = notification.enabled;
   $("#exit-notification-lead").value = String(notification.leadMinutes);
+  $("#calendar-invitation-notification-enabled").checked = notification.calendarInvites;
   renderNotificationPermissionStatus();
   updateParentalRoleUi();
   renderChildren();
@@ -4175,6 +4207,9 @@ async function loadApplication(user) {
   flushQueue();
   flushProjectQueue();
   offerLegacyMigration();
+  // L'inbox è server-backed e viene caricata subito dopo ogni login/riapertura,
+  // senza obbligare il destinatario ad aprire prima il Calendario condiviso.
+  ensureCalendarInvitationInbox().catch(() => {});
 }
 
 function showAuth() {
@@ -4183,6 +4218,11 @@ function showAuth() {
   state.calendarSharingView = null;
   state.calendarSharingSettingsView?.destroy();
   state.calendarSharingSettingsView = null;
+  state.calendarInvitationInbox?.destroy();
+  state.calendarInvitationInbox = null;
+  state.calendarInvitationInboxLoading = null;
+  window.clearInterval(state.calendarInvitationRefreshTimer);
+  state.calendarInvitationRefreshTimer = null;
   state.calendarSharingService = null;
   state.user = null;
   state.days.clear();
@@ -4267,7 +4307,7 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.3.6.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.0.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
@@ -4307,16 +4347,19 @@ async function initialize() {
     if (!document.hidden) {
       syncAnnualSettingsYearAfterRollover();
       void refreshTodayFromCloud().catch(() => {});
+      refreshCalendarInvitationInbox();
     }
   });
   window.addEventListener("pageshow", () => {
     syncHomeClock();
     syncAnnualSettingsYearAfterRollover();
     void refreshTodayFromCloud().catch(() => {});
+    refreshCalendarInvitationInbox();
   });
   window.addEventListener("focus", () => {
     syncHomeClock();
     void refreshTodayFromCloud().catch(() => {});
+    refreshCalendarInvitationInbox();
   });
   window.addEventListener("pagehide", () => homeClock.stop());
 }
@@ -4491,12 +4534,7 @@ function bindEvents() {
     const day = state.days.get(isoDateLocal()) || defaultDay(isoDateLocal());
     const result = calculateTrackedDay(day, new Date());
     if (result.state === "not_started") recordAction("entry");
-    else if (result.state === "working") {
-      const effectiveType = day.actual_type || day.planned_type || "office";
-      const automaticBreak = automaticBreakWindow(day, effectiveType, new Date());
-      if (automaticBreak.status === "during" || automaticBreak.status === "after") return;
-      recordAction("pause");
-    }
+    else if (result.state === "working") recordAction("pause");
     else if (result.state === "paused") recordAction("resume");
   });
   $("#exit-action").addEventListener("click", () => recordAction("exit"));
@@ -4750,14 +4788,6 @@ function bindEvents() {
     event.preventDefault();
     if (revealInvalidSettingsControl(event.currentTarget)) return;
     if (!event.currentTarget.reportValidity()) return;
-    const normalizedPauseStart = normalizePauseStartTime($("#pause-start-time").value);
-    if (!normalizedPauseStart) {
-      $("#pause-start-time").setAttribute("aria-invalid", "true");
-      $("#pause-start-time").focus();
-      showToast("Inserisci un orario pausa valido, per esempio 13, 13:00 oppure 9:30.");
-      return;
-    }
-    $("#pause-start-time").removeAttribute("aria-invalid");
     const familySettings = normalizeFamilySettings(state.profile.family_settings);
     const invalidParentalChild = familySettings.children.find((child) => childInstituteEnabled(child, "parental_leave")
       && !parentalQuotaForChild(child).valid);
@@ -4820,11 +4850,11 @@ function bindEvents() {
       smart: $("#overtime-smart").checked,
       travel: $("#overtime-travel").checked
     };
-    familySettings.pause_start_time = normalizedPauseStart;
     delete familySettings.contract_settings.sunday_holiday_allowance;
     saveNotificationPreferences({
       enabled: $("#exit-notification-enabled").checked && "Notification" in window && Notification.permission === "granted",
-      leadMinutes: clampInt($("#exit-notification-lead").value, 0, 120, 0)
+      leadMinutes: clampInt($("#exit-notification-lead").value, 0, 120, 0),
+      calendarInvites: $("#calendar-invitation-notification-enabled").checked
     });
     const profile = {
       id: state.user.id,

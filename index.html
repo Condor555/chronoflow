@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.3.6">
+<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.0">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=3.3.6">
+  <link rel="stylesheet" href="styles.css?v=3.4.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Vai al contenuto</a>
@@ -104,6 +104,8 @@
         </div>
       </div>
     </header>
+
+    <aside id="calendar-invitation-inbox" class="calendar-invitation-inbox" aria-live="polite" hidden></aside>
 
     <main id="main-content" tabindex="-1">
       <section id="today-screen" class="screen" data-screen="today" aria-labelledby="today-title">
@@ -554,11 +556,6 @@
               <label for="settings-name">Nome visualizzato</label>
               <input id="settings-name" maxlength="80" autocomplete="name">
             </div>
-            <div class="field">
-              <label for="pause-start-time">Orario di inizio pausa</label>
-              <input id="pause-start-time" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="13:00" required aria-describedby="pause-start-time-hint">
-              <p id="pause-start-time-hint" class="field-hint">Puoi scrivere, ad esempio, <strong>13</strong>, <strong>13:00</strong> oppure <strong>9:30</strong>. Al salvataggio l’orario viene normalizzato in HH:MM.</p>
-            </div>
             <div class="field-grid">
               <div class="field">
                 <label for="target-hours">Ore giornaliere</label>
@@ -886,6 +883,7 @@
             <div id="notification-settings-panel" class="settings-disclosure-body">
             <p class="supporting">Chrono Flow calcola l’uscita dall’ora di ingresso, dalla durata giornaliera e dalla pausa impostata. La notifica è configurata separatamente su ogni dispositivo.</p>
             <label class="check-row"><input id="exit-notification-enabled" type="checkbox"> <span>Avvisami quando è ora di uscire</span></label>
+            <label class="check-row"><input id="calendar-invitation-notification-enabled" type="checkbox"> <span>Avvisami quando ricevo un invito calendario</span></label>
             <div class="field">
               <label for="exit-notification-lead">Quando avvisarmi</label>
               <select id="exit-notification-lead">
@@ -1182,6 +1180,6 @@
   </div>
   <div id="live-region" class="sr-only" aria-live="polite"></div>
 
-  <script type="module" src="src/app.v3.3.6.mjs"></script>
+  <script type="module" src="src/app.v3.4.0.mjs"></script>
 </body>
 </html>

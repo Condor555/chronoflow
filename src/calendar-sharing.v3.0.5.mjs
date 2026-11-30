@@ -36,7 +36,12 @@ export class CalendarSharingService {
   async invite(email) {
     const normalized = normalizeEmail(email);
     if (!isEmail(normalized)) throw new Error('Inserisci un indirizzo email valido.');
-    return unwrap(await this.client.rpc('cf_invite_calendar_viewer', { p_email: normalized }));
+    const result = unwrap(await this.client.rpc('cf_invite_calendar_viewer', { p_email: normalized }));
+    // 3.4.0 returns a minimal result object. Keep a defensive fallback for the
+    // UUID-only response produced by the previous additive migration.
+    return result && typeof result === 'object'
+      ? result
+      : { registered: true, status: 'pending', invitation_id: result, duplicate: false };
   }
 
   async revoke(memberId) {
