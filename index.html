@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.1">
+<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.2">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=3.4.3">
+  <link rel="stylesheet" href="styles.css?v=3.4.3.2">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Vai al contenuto</a>
@@ -96,10 +96,13 @@
         <span id="sync-status" class="sync-status" role="status">Sincronizzato</span>
         <button id="account-button" class="icon-button" type="button" aria-expanded="false" aria-controls="account-panel" aria-label="Apri menu account">
           <span id="account-initial" aria-hidden="true">U</span>
+          <span id="notification-badge" class="notification-badge" role="status" aria-label="Nessuna notifica da gestire" hidden>0</span>
         </button>
         <div id="account-panel" class="account-panel" hidden>
           <strong id="account-name">Utente</strong>
           <span id="account-email"></span>
+          <p id="notification-center-status" class="account-notification-status" role="status">Nessuna notifica da gestire.</p>
+          <button id="resolve-exit-reminder" class="button secondary full" type="button" hidden>Segna il promemoria di uscita come gestito</button>
           <button id="sign-out" class="button secondary full" type="button">Esci da questo dispositivo</button>
         </div>
       </div>
@@ -1200,6 +1203,111 @@
   </div>
   <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="src/app.v3.4.3.1.mjs"></script>
+  <section id="bootstrap-recovery" class="centered-view bootstrap-recovery" hidden aria-labelledby="bootstrap-recovery-title">
+    <div class="auth-card" role="alert">
+      <img class="brand-icon" src="icons/icon.svg" alt="" width="72" height="72">
+      <p class="eyebrow">Chrono Flow</p>
+      <h1 id="bootstrap-recovery-title">Avvio non completato</h1>
+      <p id="bootstrap-recovery-message">La shell dell’app non è stata caricata. Puoi riprovare senza perdere i dati locali.</p>
+      <div class="button-row">
+        <button id="bootstrap-retry" class="button primary" type="button">Riprova</button>
+        <button id="bootstrap-reset" class="button secondary" type="button">Aggiorna la copia dell’app</button>
+      </div>
+    </div>
+  </section>
+
+  <script>
+  (function () {
+    'use strict';
+    var completed = false;
+    var recovering = false;
+    var loading = document.getElementById('loading-view');
+    var recovery = document.getElementById('bootstrap-recovery');
+    var retry = document.getElementById('bootstrap-retry');
+    var reset = document.getElementById('bootstrap-reset');
+
+    function loadingFinished() {
+      return !loading || loading.hidden === true;
+    }
+
+    function complete() {
+      if (recovering) return;
+      completed = true;
+      if (recovery) recovery.hidden = true;
+    }
+
+    function recover(message) {
+      if (completed || loadingFinished()) return complete();
+      recovering = true;
+      loading.hidden = true;
+      var auth = document.getElementById('auth-view');
+      var shell = document.getElementById('app-shell');
+      var configuration = document.getElementById('configuration-view');
+      if (auth) auth.hidden = true;
+      if (shell) shell.hidden = true;
+      if (configuration) configuration.hidden = true;
+      if (recovery) recovery.hidden = false;
+      var copy = document.getElementById('bootstrap-recovery-message');
+      if (copy && message) copy.textContent = message;
+    }
+
+    window.__chronoFlowBootstrapComplete = complete;
+    window.__chronoFlowBootstrapRecover = recover;
+
+    if (window.MutationObserver && loading) {
+      new MutationObserver(function () {
+        if (loadingFinished() && !recovering) complete();
+      }).observe(loading, { attributes: true, attributeFilter: ['hidden'] });
+    }
+
+    window.addEventListener('error', function (event) {
+      if (!loadingFinished()) window.setTimeout(function () {
+        recover('Un file dell’app non è stato caricato correttamente. Puoi aggiornare la copia locale e riprovare.');
+      }, 1200);
+    });
+    window.addEventListener('unhandledrejection', function () {
+      if (!loadingFinished()) window.setTimeout(function () {
+        recover('L’avvio si è interrotto. Puoi aggiornare la copia locale e riprovare.');
+      }, 1200);
+    });
+
+    retry.addEventListener('click', function () {
+      var url = new URL(window.location.href);
+      url.searchParams.set('bootstrap', String(Date.now()));
+      window.location.replace(url.toString());
+    });
+    reset.addEventListener('click', function () {
+      var unregister = Promise.resolve();
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        unregister = navigator.serviceWorker.getRegistrations().then(function (items) {
+          return Promise.all(items.map(function (item) { return item.unregister(); }));
+        });
+      }
+      unregister.then(function () {
+        if (!window.caches || !caches.keys) return null;
+        return caches.keys().then(function (keys) {
+          return Promise.all(keys.filter(function (key) { return key.indexOf('chrono-flow-') === 0; })
+            .map(function (key) { return caches.delete(key); }));
+        });
+      }).then(function () {
+        window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
+      }, function () {
+        window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
+      });
+    });
+
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.register('./sw.v3.4.3.2.js', { updateViaCache: 'none' }).catch(function () {});
+    }
+
+    window.setTimeout(function () {
+      recover('L’avvio ha superato il tempo massimo. Aggiorna la copia dell’app oppure riprova.');
+    }, 12000);
+  }());
+  </script>
+  <script type="module" src="src/app.v3.4.3.2.mjs"></script>
+  <script nomodule>
+    window.__chronoFlowBootstrapRecover && window.__chronoFlowBootstrapRecover('Questo browser non supporta i moduli JavaScript richiesti. Aggiorna il browser o usa una versione recente di Edge, Chrome, Safari o Firefox.');
+  </script>
 </body>
 </html>

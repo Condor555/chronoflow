@@ -39,8 +39,7 @@ import {
   isIosDevice,
   isStandaloneMode
 } from "./pwa-install.mjs";
-import { getConfiguredSupabaseClient, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
-import { settleInitialSession } from "./bootstrap-session.v3.4.3.1.mjs";
+import { supabase, hasSupabaseConfig } from "./supabase-client.v3.0.3.mjs";
 import {
   formatAutomaticExitTime,
   reconcileSmartAutomaticExit,
@@ -65,14 +64,21 @@ import {
   selectedHomeModeForToday,
   mayReplaceTodayFromCloud
 } from "./day-source-of-truth.mjs";
+import {
+  createExitReminder,
+  notificationBadgeState,
+  normalizeExitReminder,
+  normalizeInvitationIds,
+  reminderIsDue,
+  shouldCountExitReminder,
+  systemNotificationAllowed
+} from "./notification-center.v3.4.3.2.mjs";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const configured = hasSupabaseConfig();
 const NETWORK_TIMEOUT_MS = 12000;
 const NETWORK_RETRY_DELAYS = [350, 900];
-const SESSION_RESTORE_TIMEOUT_MS = 8000;
-const INITIAL_DATA_TIMEOUT_MS = 10000;
 
 function preferredScrollBehavior() {
   return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
@@ -182,6 +188,8 @@ const state = {
   toastTimer: null,
   notificationTimer: null,
   notificationTarget: null,
+  pendingInvitationIds: [],
+  pendingExitReminder: null,
   deferredInstallPrompt: null,
   undo: null,
   busy: false,
@@ -195,8 +203,7 @@ const state = {
   calendarInvitationInbox: null,
   calendarInvitationInboxLoading: null,
   calendarInvitationRefreshTimer: null,
-  pendingSignOutMode: null,
-  sessionLoadPromise: null
+  pendingSignOutMode: null
 };
 
 const homeClock = createLiveClock({ tick: renderTodayTick, intervalMs: 1000 });
@@ -635,10 +642,20 @@ function notificationPreferences() {
       calendarInvites: stored.calendarInvites !== false,
       notifiedInvitationIds: Array.isArray(stored.notifiedInvitationIds)
         ? stored.notifiedInvitationIds.filter((value) => typeof value === "string").slice(-100)
-        : []
+        : [],
+      pendingInvitationIds: normalizeInvitationIds(stored.pendingInvitationIds),
+      pendingExitReminder: normalizeExitReminder(stored.pendingExitReminder)
     };
   } catch {
-    return { enabled: false, leadMinutes: 0, notifiedEntry: "", calendarInvites: true, notifiedInvitationIds: [] };
+    return {
+      enabled: false,
+      leadMinutes: 0,
+      notifiedEntry: "",
+      calendarInvites: true,
+      notifiedInvitationIds: [],
+      pendingInvitationIds: [],
+      pendingExitReminder: null
+    };
   }
 }
 
@@ -646,6 +663,55 @@ function saveNotificationPreferences(patch) {
   const next = { ...notificationPreferences(), ...patch };
   localStorage.setItem(deviceNotificationKey(), JSON.stringify(next));
   return next;
+}
+
+function updateNotificationBadge() {
+  const preferences = notificationPreferences();
+  state.pendingInvitationIds = normalizeInvitationIds(preferences.pendingInvitationIds);
+  state.pendingExitReminder = normalizeExitReminder(preferences.pendingExitReminder);
+  const badgeState = notificationBadgeState({
+    invitationIds: state.pendingInvitationIds,
+    exitReminder: state.pendingExitReminder
+  });
+  const badge = $("#notification-badge");
+  if (badge) {
+    badge.hidden = badgeState.count === 0;
+    badge.textContent = badgeState.count > 99 ? "99+" : String(badgeState.count);
+    badge.setAttribute("aria-label", badgeState.label);
+  }
+  const accountButton = $("#account-button");
+  if (accountButton) accountButton.setAttribute("aria-label", badgeState.count ? `Apri menu account. ${badgeState.label}` : "Apri menu account");
+  const status = $("#notification-center-status");
+  if (status) status.textContent = `${badgeState.label}.`;
+  const resolveExit = $("#resolve-exit-reminder");
+  if (resolveExit) resolveExit.hidden = !badgeState.exitReminder;
+  return badgeState;
+}
+
+function setPendingInvitationIds(invitations = []) {
+  const ids = normalizeInvitationIds(invitations.map((item) => item?.id));
+  saveNotificationPreferences({ pendingInvitationIds: ids });
+  return updateNotificationBadge();
+}
+
+function setPendingExitReminder(reminder) {
+  saveNotificationPreferences({ pendingExitReminder: normalizeExitReminder(reminder) });
+  return updateNotificationBadge();
+}
+
+function resolvePendingExitReminder({ announceResolution = false } = {}) {
+  const preferences = notificationPreferences();
+  if (!preferences.pendingExitReminder) return updateNotificationBadge();
+  saveNotificationPreferences({ pendingExitReminder: null });
+  const next = updateNotificationBadge();
+  if (announceResolution) showToast("Promemoria di uscita segnato come gestito.");
+  return next;
+}
+
+function handleNotificationDeepLink() {
+  if (location.hash !== "#exit-reminder") return;
+  resolvePendingExitReminder({ announceResolution: true });
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
 }
 
 function overtimeSettings() {
@@ -1399,7 +1465,7 @@ async function showCalendarInvitationNotification(invitation) {
   const body = `${invitation.owner_display_name || "Un utente Chrono Flow"} vuole condividere il calendario con te.`;
   try {
     if ("serviceWorker" in navigator) {
-      const registration = await navigator.serviceWorker.ready;
+      const registration = await withTimeout(navigator.serviceWorker.ready, 5000, "Service worker notifiche");
       await registration.showNotification(title, {
         body,
         icon: "./icons/icon-192.png",
@@ -1444,6 +1510,7 @@ async function ensureCalendarInvitationInbox() {
     const inbox = new CalendarInvitationInbox(root, service, {
       announce: (message, kind) => showToast(message, null, kind === "error"),
       onInvitations: async (invitations) => {
+        setPendingInvitationIds(invitations);
         for (const invitation of invitations) await showCalendarInvitationNotification(invitation);
       },
       onChanged: async () => {
@@ -1668,28 +1735,49 @@ function calculationNow(day) {
   return dates.length ? new Date(Math.max(...dates.map((date) => date.getTime()))) : new Date(`${day.work_date}T23:59:00`);
 }
 
-async function showExitNotification(forecast, entryKey, automatic = false) {
+async function showExitNotification(day, result, forecast, target, automatic = false) {
   const preferences = notificationPreferences();
-  if (!preferences.enabled || preferences.notifiedEntry === entryKey || Notification.permission !== "granted") return;
+  if (!preferences.enabled || !result?.firstEntry) return false;
+  const entryKey = `${day.work_date}|${result.firstEntry.toISOString()}`;
+  const reminder = createExitReminder({ day, result, forecast, dueAt: target, automatic });
+  if (!reminder) return false;
+  setPendingExitReminder(reminder);
   const body = automatic
     ? `Uscita automatica alle ${formatTime(forecast)}. Non è richiesta una registrazione manuale.`
     : `Uscita prevista alle ${formatTime(forecast)}. Ricordati di registrare l’uscita.`;
+  if (preferences.notifiedEntry === entryKey) return true;
+  let systemShown = false;
   try {
-    if ("serviceWorker" in navigator) {
-      const registration = await navigator.serviceWorker.ready;
-      await registration.showNotification(automatic ? "Chrono Flow · Uscita automatica" : "Chrono Flow · È ora di uscire", {
-        body,
-        icon: "./icons/icon-192.png",
-        badge: "./icons/icon-192.png",
-        tag: `chrono-flow-exit-${entryKey}`,
-        renotify: false
-      });
-    } else {
-      new Notification(automatic ? "Chrono Flow · Uscita automatica" : "Chrono Flow · È ora di uscire", { body, icon: "./icons/icon-192.png" });
+    const permission = "Notification" in window ? Notification.permission : "unsupported";
+    if (document.hidden && systemNotificationAllowed({
+      permission,
+      enabled: preferences.enabled,
+      notifiedEntry: preferences.notifiedEntry,
+      entryKey
+    })) {
+      if ("serviceWorker" in navigator) {
+        const registration = await withTimeout(navigator.serviceWorker.ready, 5000, "Service worker notifiche");
+        await registration.showNotification(automatic ? "Chrono Flow · Uscita automatica" : "Chrono Flow · È ora di uscire", {
+          body,
+          icon: "./icons/icon-192.png",
+          badge: "./icons/icon-192.png",
+          tag: `chrono-flow-exit-${entryKey}`,
+          renotify: false,
+          data: { url: `${location.pathname}#exit-reminder` }
+        });
+      } else {
+        new Notification(automatic ? "Chrono Flow · Uscita automatica" : "Chrono Flow · È ora di uscire", { body, icon: "./icons/icon-192.png", tag: `chrono-flow-exit-${entryKey}` });
+      }
+      systemShown = true;
     }
     saveNotificationPreferences({ notifiedEntry: entryKey });
-  } catch {
-    showToast("Non sono riuscito a mostrare la notifica. Controlla i permessi del browser.");
+    if (!systemShown) showToast(body);
+    return true;
+  } catch (error) {
+    console.warn("[Chrono Flow] notifica di uscita non mostrata", error);
+    saveNotificationPreferences({ notifiedEntry: entryKey });
+    showToast(`${body} La notifica di sistema non è disponibile.`);
+    return true;
   }
 }
 
@@ -1698,16 +1786,42 @@ function scheduleExitNotification(day, result, forecast) {
   state.notificationTimer = null;
   state.notificationTarget = null;
   const preferences = notificationPreferences();
-  if (!preferences.enabled || !("Notification" in window) || Notification.permission !== "granted") return;
-  if (!forecast || !result.firstEntry || !["working", "paused"].includes(result.state)) return;
+  const currentEntryKey = result.firstEntry ? `${day.work_date}|${result.firstEntry.toISOString()}` : "";
+  if (!shouldCountExitReminder({
+    reminder: preferences.pendingExitReminder,
+    dayState: result.state,
+    currentEntryKey,
+    workDate: day.work_date
+  })) resolvePendingExitReminder();
+  if (!preferences.enabled || !forecast || !result.firstEntry || !["working", "paused"].includes(result.state)) return;
   const entryKey = `${day.work_date}|${result.firstEntry.toISOString()}`;
-  if (preferences.notifiedEntry === entryKey) return;
+  if (preferences.notifiedEntry === entryKey && preferences.pendingExitReminder) return updateNotificationBadge();
   const target = exitNotificationTime(forecast, preferences.leadMinutes);
   if (!target) return;
   state.notificationTarget = target;
   const delay = Math.max(0, target.getTime() - Date.now());
   const automatic = smartAutoExitPolicy(day).automatic;
-  state.notificationTimer = window.setTimeout(() => showExitNotification(forecast, entryKey, automatic), Math.min(delay, 2147483647));
+  state.notificationTimer = window.setTimeout(
+    () => showExitNotification(day, result, forecast, target, automatic),
+    Math.min(delay, 2147483647)
+  );
+}
+
+function reconcileExitReminderOnResume() {
+  if (!state.user) return;
+  const day = state.days.get(isoDateLocal());
+  if (!day) return resolvePendingExitReminder();
+  const result = calculateTrackedDay(day, new Date());
+  const effectiveType = selectedHomeModeForToday(day) || homeModeForToday(day);
+  const forecast = forecastExit(day.events, state.profile.target_minutes, breakForType(state.profile, effectiveType), new Date());
+  scheduleExitNotification(day, result, forecast);
+  const reminder = notificationPreferences().pendingExitReminder;
+  if (reminderIsDue(reminder) && shouldCountExitReminder({
+    reminder,
+    dayState: result.state,
+    currentEntryKey: result.firstEntry ? `${day.work_date}|${result.firstEntry.toISOString()}` : "",
+    workDate: day.work_date
+  })) updateNotificationBadge();
 }
 
 function updateLocationChoice(selectedType = null) {
@@ -3709,7 +3823,7 @@ function renderNotificationPermissionStatus() {
   }
   button.textContent = "Consenti notifiche su questo dispositivo";
   if (!("Notification" in window)) {
-    status.textContent = "Questo browser non supporta le notifiche web.";
+    status.textContent = "Questo browser non supporta le notifiche di sistema. I promemoria restano disponibili nell’app e nel badge.";
     button.disabled = true;
     return;
   }
@@ -3717,7 +3831,7 @@ function renderNotificationPermissionStatus() {
   if (Notification.permission === "granted") {
     status.textContent = "Notifiche consentite su questo dispositivo. Per una consegna più affidabile, usa la PWA installata e non forzarne la chiusura.";
   } else if (Notification.permission === "denied") {
-    status.textContent = "Notifiche bloccate. Riattivale dalle impostazioni del browser o del sistema.";
+    status.textContent = "Notifiche di sistema bloccate. Il promemoria resta visibile nell’app e nel badge; puoi riattivare le notifiche dalle impostazioni del browser o del sistema.";
   } else {
     status.textContent = "Permesso non ancora richiesto. Verrà chiesto solo quando premi il pulsante.";
   }
@@ -4380,7 +4494,36 @@ async function requestSignOut({ removeDeviceData = false } = {}) {
   await performSignOut({ removeDeviceData });
 }
 
-function revealApplicationShell() {
+async function loadApplication(user) {
+  state.user = user;
+  state.days.clear();
+  state.projects.clear();
+  state.allocations.clear();
+  state.projectDataLoaded = false;
+  state.summaryYearDays = [];
+  state.summaryPreviousYearDays = [];
+  state.summaryYearLoaded = null;
+  state.summaryYearLoading = false;
+  loadLocalCache();
+  loadProjectCache();
+  updateNotificationBadge();
+  try {
+    await fetchProfile();
+    await Promise.all([
+      refreshTodayFromCloud({ render: false }),
+      fetchMonth(state.calendarMonth),
+      fetchChildSicknessUsage(),
+      fetchSundayHolidayRecoveryUsage(),
+      projectsEnabled() ? fetchProjectData({
+        start: `${state.calendarMonth.getFullYear()}-01-01`,
+        end: `${state.calendarMonth.getFullYear()}-12-31`
+      }) : Promise.resolve()
+    ]);
+  } catch (error) {
+    if (!state.days.size) {
+      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
+    }
+  }
   $("#loading-view").hidden = true;
   $("#auth-view").hidden = true;
   $("#configuration-view").hidden = true;
@@ -4394,45 +4537,7 @@ function revealApplicationShell() {
   showScreen("today");
   syncHomeClock();
   updateSyncStatus();
-}
-
-async function loadApplication(user) {
-  state.user = user;
-  state.days.clear();
-  state.projects.clear();
-  state.allocations.clear();
-  state.projectDataLoaded = false;
-  state.summaryYearDays = [];
-  state.summaryPreviousYearDays = [];
-  state.summaryYearLoaded = null;
-  state.summaryYearLoading = false;
-  loadLocalCache();
-  loadProjectCache();
-  // Una sessione locale valida deve arrivare subito alla Home. I dati remoti
-  // vengono poi riconciliati con un limite temporale e non possono più tenere
-  // prigioniera la schermata di bootstrap.
-  revealApplicationShell();
-  try {
-    await withTimeout((async () => {
-      await fetchProfile();
-      await Promise.all([
-        refreshTodayFromCloud({ render: false }),
-        fetchMonth(state.calendarMonth),
-        fetchChildSicknessUsage(),
-        fetchSundayHolidayRecoveryUsage(),
-        projectsEnabled() ? fetchProjectData({
-          start: `${state.calendarMonth.getFullYear()}-01-01`,
-          end: `${state.calendarMonth.getFullYear()}-12-31`
-        }) : Promise.resolve()
-      ]);
-    })(), INITIAL_DATA_TIMEOUT_MS, "Caricamento dati iniziali");
-    renderCurrentViews();
-    renderAccount();
-  } catch (error) {
-    if (!state.days.size) {
-      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
-    }
-  }
+  handleNotificationDeepLink();
   flushQueue();
   flushProjectQueue();
   offerLegacyMigration();
@@ -4441,21 +4546,7 @@ async function loadApplication(user) {
   ensureCalendarInvitationInbox().catch(() => {});
 }
 
-function ensureApplicationLoaded(user) {
-  if (!user) return Promise.resolve();
-  if (state.user?.id === user.id && !$("#app-shell").hidden) return Promise.resolve();
-  if (!state.sessionLoadPromise) {
-    state.sessionLoadPromise = loadApplication(user)
-      .catch((error) => {
-        console.error("[Chrono Flow] caricamento sessione", error);
-        showAuth({ message: "Sessione ripristinata, ma i dati non sono disponibili. Riprova ad accedere." });
-      })
-      .finally(() => { state.sessionLoadPromise = null; });
-  }
-  return state.sessionLoadPromise;
-}
-
-function showAuth({ message = "" } = {}) {
+function showAuth() {
   homeClock.stop();
   state.calendarSharingView?.destroy();
   state.calendarSharingView = null;
@@ -4467,6 +4558,8 @@ function showAuth({ message = "" } = {}) {
   window.clearInterval(state.calendarInvitationRefreshTimer);
   state.calendarInvitationRefreshTimer = null;
   state.calendarSharingService = null;
+  state.pendingInvitationIds = [];
+  state.pendingExitReminder = null;
   state.user = null;
   state.days.clear();
   state.projects.clear();
@@ -4484,10 +4577,6 @@ function showAuth({ message = "" } = {}) {
   $("#app-shell").hidden = true;
   $("#configuration-view").hidden = true;
   $("#auth-view").hidden = false;
-  if (message) {
-    $("#auth-error").textContent = message;
-    $("#auth-error").hidden = false;
-  }
   $("#email").focus();
 }
 
@@ -4554,105 +4643,66 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.3.1.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.3.2.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
 
 async function initialize() {
-  try {
-    updateVisualViewportHeight();
-    window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
-    window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
-    bindEvents();
-    setupInstallExperience();
-    // Aggiorna la shell anche se il CDN o il ripristino sessione non rispondono.
-    registerServiceWorker();
-
-    if (!configured) {
-      $("#loading-view").hidden = true;
-      $("#configuration-view").hidden = false;
-      return { destination: "configuration" };
+  bindEvents();
+  setupInstallExperience();
+  if (!configured || !supabase) {
+    $("#loading-view").hidden = true;
+    $("#configuration-view").hidden = false;
+    return;
+  }
+  state.supabase = supabase;
+  state.supabase.auth.onAuthStateChange((event, session) => {
+    if (event === "INITIAL_SESSION") return;
+    if (event === "SIGNED_OUT") {
+      showAuth();
+      return;
     }
-
-    try {
-      state.supabase = await getConfiguredSupabaseClient(undefined, { timeoutMs: SESSION_RESTORE_TIMEOUT_MS });
-    } catch (error) {
-      console.error("[Chrono Flow] client Supabase non caricato", error);
-      showAuth({ message: "Servizio di accesso temporaneamente non disponibile. Ricarica l’app quando sei online." });
-      $("#auth-submit").disabled = true;
-      return { destination: "login", error };
-    }
-
-    if (!state.supabase) {
-      $("#loading-view").hidden = true;
-      $("#configuration-view").hidden = false;
-      return { destination: "configuration" };
-    }
-
-    state.supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "SIGNED_OUT") {
-        showAuth();
-        return;
+    if (!session?.user) return;
+    window.setTimeout(async () => {
+      if (session.user.id !== state.user?.id) await loadApplication(session.user);
+      if (event === "PASSWORD_RECOVERY") {
+        showScreen("settings");
+        showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
+        $("#new-password").focus();
       }
-      if (!session?.user) {
-        if (event === "INITIAL_SESSION" && !state.user) showAuth();
-        return;
-      }
-      window.setTimeout(async () => {
-        await ensureApplicationLoaded(session.user);
-        if (event === "PASSWORD_RECOVERY") {
-          showScreen("settings");
-          showToast("Link verificato. Inserisci ora la nuova password in Sicurezza account.");
-          $("#new-password").focus();
-        }
-      }, 0);
-    });
-
-    const outcome = await settleInitialSession({
-      auth: state.supabase.auth,
-      timeoutMs: SESSION_RESTORE_TIMEOUT_MS,
-      onAuthenticated: ensureApplicationLoaded,
-      onUnauthenticated: () => {
-        if (!state.user) showAuth();
-      },
-      onError: (error) => {
-        console.warn("[Chrono Flow] ripristino sessione non completato", error);
-        if (!state.user) showAuth({ message: "Non è stato possibile ripristinare la sessione. Puoi accedere di nuovo." });
-      }
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      syncHomeClock();
-      if (!document.hidden) {
-        syncAnnualSettingsYearAfterRollover();
-        void refreshTodayFromCloud().catch(() => {});
-        refreshCalendarInvitationInbox();
-      }
-    });
-    window.addEventListener("pageshow", () => {
-      syncHomeClock();
+    }, 0);
+  });
+  const { data, error } = await state.supabase.auth.getSession();
+  if (error) showToast(friendlyError(error));
+  if (data?.session?.user) await loadApplication(data.session.user);
+  else showAuth();
+  registerServiceWorker();
+  document.addEventListener("visibilitychange", () => {
+    syncHomeClock();
+    if (!document.hidden) {
       syncAnnualSettingsYearAfterRollover();
       void refreshTodayFromCloud().catch(() => {});
       refreshCalendarInvitationInbox();
-    });
-    window.addEventListener("focus", () => {
-      syncHomeClock();
-      void refreshTodayFromCloud().catch(() => {});
-      refreshCalendarInvitationInbox();
-    });
-    window.addEventListener("pagehide", () => homeClock.stop());
-    return outcome;
-  } catch (error) {
-    console.error("[Chrono Flow] bootstrap interrotto", error);
-    showAuth({ message: "Avvio non completato. Ricarica l’app oppure accedi di nuovo." });
-    return { destination: "login", error };
-  } finally {
-    // Ultima garanzia: nessun errore inatteso può lasciare visibile lo spinner.
-    if (!$("#loading-view").hidden) {
-      showAuth({ message: "Avvio non completato. Puoi accedere di nuovo." });
+      reconcileExitReminderOnResume();
     }
-  }
+  });
+  window.addEventListener("pageshow", () => {
+    syncHomeClock();
+    syncAnnualSettingsYearAfterRollover();
+    void refreshTodayFromCloud().catch(() => {});
+    refreshCalendarInvitationInbox();
+    reconcileExitReminderOnResume();
+    handleNotificationDeepLink();
+  });
+  window.addEventListener("focus", () => {
+    syncHomeClock();
+    void refreshTodayFromCloud().catch(() => {});
+    refreshCalendarInvitationInbox();
+    reconcileExitReminderOnResume();
+    handleNotificationDeepLink();
+  });
+  window.addEventListener("pagehide", () => homeClock.stop());
 }
 
 function bindEvents() {
@@ -4701,6 +4751,9 @@ function bindEvents() {
     const panel = $("#account-panel");
     panel.hidden = !panel.hidden;
     $("#account-button").setAttribute("aria-expanded", String(!panel.hidden));
+  });
+  $("#resolve-exit-reminder").addEventListener("click", () => {
+    resolvePendingExitReminder({ announceResolution: true });
   });
   $("#sign-out").addEventListener("click", () => requestSignOut());
   $("#sign-out-remove-data").addEventListener("click", () => requestSignOut({ removeDeviceData: true }));
@@ -5070,7 +5123,7 @@ function bindEvents() {
       renderToday();
       showToast("Notifiche abilitate su questo dispositivo.");
     } else {
-      showToast("Permesso notifiche non concesso.");
+      showToast("Permesso notifiche di sistema non concesso. I promemoria restano disponibili nell’app e nel badge.");
     }
   });
 
@@ -5173,7 +5226,7 @@ function bindEvents() {
     };
     delete familySettings.contract_settings.sunday_holiday_allowance;
     saveNotificationPreferences({
-      enabled: $("#exit-notification-enabled").checked && "Notification" in window && Notification.permission === "granted",
+      enabled: $("#exit-notification-enabled").checked,
       leadMinutes: clampInt($("#exit-notification-lead").value, 0, 120, 0),
       calendarInvites: $("#calendar-invitation-notification-enabled").checked
     });
@@ -5298,4 +5351,4 @@ function bindEvents() {
   window.addEventListener("offline", () => updateSyncStatus());
 }
 
-export { initialize };
+initialize();

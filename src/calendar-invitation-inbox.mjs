@@ -113,6 +113,7 @@ export class CalendarInvitationInbox {
       this.announce(accept ? 'Invito accettato. Il calendario è ora disponibile.' : 'Invito rifiutato. Nessun accesso è stato concesso.');
       this.invitations = pendingCalendarInvitations(await this.service.listIncomingInvitations());
       this.render();
+      await this.onInvitations(this.invitations);
       await this.onChanged({ invitationId: button.dataset.id, accepted: accept });
     } catch (error) {
       this.announce(error?.message || 'Non è stato possibile gestire l’invito.', 'error');

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-store">
+  <title>Chrono Flow · Ripristino</title>
+  <style>
+    body{min-width:320px;margin:0;font:16px/1.5 system-ui,sans-serif;color:#102a43;background:#f3f7f8}
+    main{display:grid;min-height:100vh;place-items:center;padding:20px}.card{max-width:560px;padding:28px;background:#fff;border:1px solid #ccd8df;border-radius:18px;box-shadow:0 14px 34px #102a4318}button{min-height:46px;padding:10px 16px;color:#fff;background:#126b62;border:0;border-radius:12px;font-weight:750}#status{margin-top:16px}
+  </style>
+</head>
+<body>
+<main><section class="card" aria-labelledby="title"><h1 id="title">Ripristina Chrono Flow</h1><p>Questa pagina non usa moduli JavaScript. Rimuove esclusivamente la cache applicativa e il service worker, senza cancellare giornate o preferenze da localStorage.</p><button id="recover" type="button">Ripristina e riapri l’app</button><p id="status" role="status"></p></section></main>
+<script>
+(function(){
+  var button=document.getElementById('recover');var status=document.getElementById('status');
+  button.addEventListener('click',function(){
+    button.disabled=true;status.textContent='Ripristino in corso…';
+    var task=Promise.resolve();
+    if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){task=navigator.serviceWorker.getRegistrations().then(function(items){return Promise.all(items.map(function(item){return item.unregister();}));});}
+    task.then(function(){if(!window.caches||!caches.keys)return null;return caches.keys().then(function(keys){return Promise.all(keys.filter(function(key){return key.indexOf('chrono-flow-')===0;}).map(function(key){return caches.delete(key);}));});}).then(function(){location.replace('./index.html?bootstrap-recovery='+Date.now());},function(){location.replace('./index.html?bootstrap-recovery='+Date.now());});
+  });
+}());
+</script>
+</body>
+</html>

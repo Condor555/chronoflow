@@ -1,0 +1,65 @@
+
+> chrono-flow@3.4.3-hotfix.2 check:definitive
+> node --check src/app.v3.4.3.2.mjs && node --check src/app.js && node --check src/notification-center.v3.4.3.2.mjs && node --check src/calendar-invitation-inbox.mjs && node --check sw.v3.4.3.2.js && npm run verify:static && npm run test:definitive
+
+
+> chrono-flow@3.4.3-hotfix.2 verify:static
+> node tests/verify-static-deploy-v3.4.3.2.mjs
+
+{
+  "passed": true,
+  "baseUrl": null,
+  "criticalFiles": 13
+}
+
+> chrono-flow@3.4.3-hotfix.2 test:definitive
+> node --test tests/definitive-bootstrap-v3.4.3.2.test.mjs tests/notifications-v3.4.3.2.test.mjs tests/day-source-of-truth.test.mjs tests/project-allocation-policy.test.mjs tests/calendar-sharing-v3.4.0.test.mjs tests/security-contract-v3.4.0.test.mjs
+
+✔ invite uses one exact-email RPC and preserves the minimal backend result (1.777045ms)
+✔ legacy UUID-only invite response is normalized to pending (0.373712ms)
+✔ inbox exposes only persistent pending invitations (0.327785ms)
+✔ inbox describes only fields enabled by the owner (0.210611ms)
+✔ sender UI maps every persistent invitation state to Italian labels and actions (16.288741ms)
+✔ application bootstraps a server-backed inbox after login and refreshes it (3.043513ms)
+✔ Calendario oggi Smart: la Home riaperta resta Smart (1.397552ms)
+✔ Calendario oggi Trasferta: il refresh resta Trasferta (0.158758ms)
+✔ una vecchia modalità effettiva senza attività non sovrascrive la pianificazione odierna (3.606506ms)
+✔ dopo l’ingresso la modalità effettiva torna prioritaria (0.236619ms)
+✔ gli eventi storici superati non fanno risultare iniziata la giornata (0.143343ms)
+✔ senza pianificazione la Home usa Ufficio (0.104908ms)
+✔ cambio Home Smart -> Ufficio aggiorna la stessa giornata (0.19971ms)
+✔ una sessione sincronizzata non sovrascrive modifiche locali in coda (0.126708ms)
+✔ il percorso auth torna alla baseline 3.4.2 realmente funzionante (2.250984ms)
+✔ entry point replica la struttura semplice 3.4.2 senza top-level await (1.085479ms)
+✔ fail-safe UI è inline classic e quindi indipendente dal grafo moduli e dal MIME .mjs (0.699765ms)
+✔ il fail-safe rende visibile un errore recuperabile anche senza eseguire alcun modulo (2.151661ms)
+✔ service worker nuovo è registrato anche dal fail-safe e tollera asset opzionali (0.301364ms)
+✔ pagina di recovery è classic-only e non cancella localStorage (0.269228ms)
+✔ le funzioni stabilizzate 3.4.2 restano intatte (0.511925ms)
+✔ badge unificato deduplica inviti e conta una sola volta il promemoria uscita (1.981366ms)
+✔ notifiche già risolte non sono conteggiate (0.279974ms)
+✔ promemoria uscita è generato solo per la sessione corrente e diventa dovuto al momento previsto (0.218903ms)
+✔ permesso concesso abilita il sistema, negato/default usa il fallback in-app (0.461527ms)
+✔ foreground, background e riapertura PWA sono tutti gestiti (0.967341ms)
+✔ il promemoria viene risolto all’uscita, manualmente o aprendo la notifica (0.202834ms)
+✔ inviti calendario aggiornano lo stesso badge senza duplicazioni (0.278666ms)
+✔ badge è visibile, accessibile e non aggiunge una seconda UI di notifica (0.362438ms)
+✔ una commessa senza ore riceve il 100% del lavorato (1.776514ms)
+✔ due commesse senza ore ricevono 50% e 50% (0.268085ms)
+✔ tre commesse dividono tutto il lavorato senza perdere minuti (0.346125ms)
+✔ le ore manuali sono specifiche per ogni commessa (0.513572ms)
+✔ l’automatico senza orario lavorato non crea allocazioni fittizie (0.514051ms)
+✔ exact email verification stays inside one SECURITY DEFINER invite RPC (1.434026ms)
+✔ verification is authenticated, rate-limited and not enumerable through its ledger (0.333115ms)
+✔ unregistered and open invitations are persistent and duplicate-safe (0.372938ms)
+✔ recipient identity is bound by UUID with legacy email fallback (0.237333ms)
+✔ accept grants access, reject does not, revoke removes active access (0.524567ms)
+✔ direct invitation writes are removed from authenticated clients (0.260247ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 955.813989
