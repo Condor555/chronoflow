@@ -30,21 +30,21 @@ test('la Home mobile usa segmenti orizzontali, card compatta e safe area iOS', a
   assert.match(css, /\.bottom-nav\s*\{[^}]*var\(--safe-bottom\)/);
 });
 
-test('HTML e bootstrap puntano alla build cache-safe 3.3.6', async () => {
+test('HTML e bootstrap puntano alla build cache-safe 3.4.1', async () => {
   const [html, app, worker, shim] = await Promise.all([
     read('index.html'),
     read('src/app.js'),
-    read('sw.v3.3.6.js'),
+    read('sw.v3.4.1.js'),
     read('sw.js')
   ]);
   assert.match(html, /viewport-fit=cover/);
-  assert.match(html, /data-build="3\.3\.6"/);
-  assert.match(html, /styles\.css\?v=3\.3\.6/);
-  assert.match(html, /src\/app\.v3\.3\.6\.mjs/);
-  assert.match(html, /id="pause-start-time"/);
-  assert.match(app, /register\("\.\/sw\.v3\.3\.6\.js"/);
-  assert.match(app, /Pausa automatica in corso/);
-  assert.match(app, /Pausa già applicata/);
-  assert.match(worker, /chrono-flow-v3\.3\.6-mobile-safe-area/);
-  assert.match(shim, /sw\.v3\.3\.6\.js/);
+  assert.match(html, /data-build="3\.4\.1"/);
+  assert.match(html, /styles\.css\?v=3\.4\.1/);
+  assert.match(html, /src\/app\.v3\.4\.1\.mjs/);
+  assert.match(html, /id="day-pause-start-time"/);
+  assert.match(app, /register\("\.\/sw\.v3\.4\.1\.js"/);
+  assert.match(app, /Pausa predefinita applicata/);
+  assert.match(app, /updateDayAutoExitEditor/);
+  assert.match(worker, /chrono-flow-v3\.4\.1-home-daily-entry/);
+  assert.match(shim, /sw\.v3\.4\.1\.js/);
 });

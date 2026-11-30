@@ -32,6 +32,18 @@ export function homeModeForToday(savedDay) {
   return actual || planned || "office";
 }
 
+export function selectedHomeModeForToday(savedDay) {
+  if (!savedDay) return null;
+  const actual = validMode(savedDay.actual_type);
+  if (actual) return actual;
+
+  // Una pianificazione non equivale alla scelta fatta dalla Home. Aprire
+  // l'app non deve preselezionare, creare o consuntivare la giornata.
+  // Manteniamo però utilizzabili i dati storici con timbrature ma senza
+  // actual_type, usando la modalità pianificata solo in quel caso.
+  return dayHasRecordedActivity(savedDay) ? validMode(savedDay.planned_type) : null;
+}
+
 export function applyHomeModeToDay(day, date, mode) {
   if (!WORK_MODES.has(mode)) throw new Error("Modalità di lavoro non valida.");
   return {

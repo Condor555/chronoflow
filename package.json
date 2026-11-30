@@ -1,11 +1,11 @@
 {
   "name": "chrono-flow",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/app.v3.4.0.mjs && node --check src/app.js && node --check src/calendar-sharing.v3.0.5.mjs && node --check src/calendar-sharing-view.v3.0.5.mjs && node --check src/calendar-invitation-inbox.mjs && node --check sw.v3.4.0.js && node --test tests/calendar-sharing-v3.4.0.test.mjs tests/security-contract-v3.4.0.test.mjs",
+    "check": "node --check src/app.v3.4.1.mjs && node --check src/app.js && node --check src/calendar-sharing.v3.0.5.mjs && node --check src/calendar-sharing-view.v3.0.5.mjs && node --check src/calendar-invitation-inbox.mjs && node --check sw.v3.4.1.js && node --test tests/calendar-sharing-v3.4.0.test.mjs tests/security-contract-v3.4.0.test.mjs tests/home-daily-entry-v3.4.1.test.mjs",
     "test:calendar-live": "node tests/e2e-calendar-sharing-live.mjs"
   }
 }

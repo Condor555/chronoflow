@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.0">
+<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=3.4.0">
+  <link rel="stylesheet" href="styles.css?v=3.4.1">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Vai al contenuto</a>
@@ -115,16 +115,18 @@
             <h1 id="today-title">Oggi</h1>
             <p id="today-date" class="supporting"></p>
           </div>
-          <span id="today-type-badge" class="type-badge">🏢 Ufficio</span>
+          <span id="today-type-badge" class="type-badge pending">Da scegliere</span>
         </div>
 
-        <fieldset class="location-choice" aria-label="Dove lavori oggi">
-          <legend>Dove lavori oggi?</legend>
-          <button class="location-option" data-location="office" type="button" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 21V5h10v16M15 9h4v12M8 8h4M8 12h4M8 16h4M3 21h18"/></svg> Ufficio</button>
+        <fieldset class="location-choice is-pending" aria-label="Da dove lavori oggi">
+          <legend>Da dove lavori oggi?</legend>
+          <p class="location-choice-hint">Scegli una modalità per iniziare. La sola apertura dell’app non registra la giornata.</p>
+          <button class="location-option" data-location="office" type="button" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 21V5h10v16M15 9h4v12M8 8h4M8 12h4M8 16h4M3 21h18"/></svg> Ufficio</button>
           <button class="location-option" data-location="smart" type="button" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5 10v11h14V10M9 21v-6h6v6"/></svg> Casa</button>
           <button class="location-option" data-location="travel" type="button" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 20 19 6M10 6h9v9M5 8v12h12"/></svg> Trasferta</button>
         </fieldset>
 
+        <div id="today-work-content" hidden>
         <article id="work-timer-card" class="hero-card mode-office" data-mode="office" aria-labelledby="work-state-label">
           <p id="work-mode-label" class="hero-mode-label"><span aria-hidden="true">🏢</span> Ufficio</p>
           <p id="work-state-label" class="status-label" role="status" aria-live="polite">Giornata non iniziata</p>
@@ -134,6 +136,7 @@
           <div class="action-stack">
             <button id="primary-action" class="button primary action-button" type="button">Registra entrata</button>
             <button id="exit-action" class="button secondary action-button" type="button" hidden>Registra uscita</button>
+            <button id="edit-today-times" class="button secondary action-button" type="button">Modifica ingresso, pausa e uscita</button>
           </div>
         </article>
 
@@ -238,6 +241,7 @@
             <button class="button primary" type="submit">Salva i dettagli di oggi</button>
           </form>
         </details>
+        </div>
       </section>
 
       <section id="calendar-screen" class="screen" data-screen="calendar" aria-labelledby="calendar-title" hidden>
@@ -1180,6 +1184,6 @@
   </div>
   <div id="live-region" class="sr-only" aria-live="polite"></div>
 
-  <script type="module" src="src/app.v3.4.0.mjs"></script>
+  <script type="module" src="src/app.v3.4.1.mjs"></script>
 </body>
 </html>

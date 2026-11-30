@@ -57,6 +57,7 @@ import {
   dayHasRecordedActivity,
   effectiveDayMode,
   homeModeForToday,
+  selectedHomeModeForToday,
   mayReplaceTodayFromCloud
 } from "./day-source-of-truth.mjs";
 
@@ -421,13 +422,6 @@ async function recalculateAutomaticAllocationsForDay(date) {
   });
   await replaceDayAllocations(date, next);
   return next;
-}
-
-function preferredProjectId() {
-  const settings = normalizeFamilySettings(state.profile.family_settings);
-  const defaultProject = state.projects.get(settings.default_project_id);
-  if (defaultProject?.is_active) return defaultProject.id;
-  return recentProjectIds().find((id) => state.projects.get(id)?.is_active) || "";
 }
 
 function recentProjectIds(limit = 4) {
@@ -1609,10 +1603,29 @@ function scheduleExitNotification(day, result, forecast) {
   state.notificationTimer = window.setTimeout(() => showExitNotification(forecast, entryKey, automatic), Math.min(delay, 2147483647));
 }
 
-function updateLocationChoice(effectiveType) {
+function updateLocationChoice(selectedType = null) {
   $$(".location-option").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.location === effectiveType));
+    button.setAttribute("aria-pressed", String(button.dataset.location === selectedType));
   });
+}
+
+function updateHomeSelectionState(savedDay) {
+  const selectedType = selectedHomeModeForToday(savedDay);
+  const ready = Boolean(selectedType);
+  const choice = $(".location-choice");
+  const content = $("#today-work-content");
+  const badge = $("#today-type-badge");
+
+  choice.hidden = selectedType === "absence";
+  choice.classList.toggle("is-pending", !ready);
+  content.hidden = !ready;
+  updateLocationChoice(selectedType);
+
+  if (!ready) {
+    badge.textContent = "Da scegliere";
+    badge.className = "type-badge pending";
+  }
+  return selectedType;
 }
 
 function updateHeroMode(effectiveType) {
@@ -1691,9 +1704,11 @@ function renderTodayTick() {
   const now = new Date();
   const date = isoDateLocal(now);
   const savedDay = state.days.get(date) || null;
+  const selectedType = selectedHomeModeForToday(savedDay);
+  if (!selectedType) return;
   const day = savedDay || defaultDay(date);
   void closeSmartDayWhenDue(day, now);
-  const effectiveType = homeModeForToday(savedDay);
+  const effectiveType = selectedType || homeModeForToday(savedDay);
   const result = calculateTrackedDay(day, now);
   const forecast = forecastExit(day.events, state.profile.target_minutes, breakForType(state.profile, effectiveType), now);
   updateTodayLiveDisplay(day, effectiveType, result, forecast);
@@ -1710,7 +1725,8 @@ function renderToday() {
   const date = isoDateLocal(now);
   const savedDay = state.days.get(date) || null;
   const day = savedDay || defaultDay(date);
-  const effectiveType = homeModeForToday(savedDay);
+  const selectedType = selectedHomeModeForToday(savedDay);
+  const effectiveType = selectedType || homeModeForToday(savedDay);
   const result = calculateTrackedDay(day, now);
   const plannedBreak = breakForType(state.profile, effectiveType);
   const forecast = forecastExit(day.events, state.profile.target_minutes, plannedBreak, now);
@@ -1729,7 +1745,7 @@ function renderToday() {
       : "";
   }
   updateTodayLiveDisplay(day, effectiveType, result, forecast);
-  updateLocationChoice(effectiveType);
+  updateHomeSelectionState(savedDay);
   scheduleExitNotification(day, result, forecast);
 
   $("#today-planned-type").value = day.planned_type;
@@ -1947,7 +1963,6 @@ function openAllocationDialog(date, allocationId = null) {
   const existing = allocationsForDate(date);
   state.editingAllocationId = allocation?.id || null;
   state.allocationSelectedProjects = new Set(existing.map((item) => item.project_id));
-  if (!state.allocationSelectedProjects.size && preferredProjectId()) state.allocationSelectedProjects.add(preferredProjectId());
   state.allocationManualHours = new Map(existing.map((item) => [item.project_id, minutesToHoursInput(item.duration_minutes)]));
   $("#allocation-id").value = allocation?.id || "";
   $("#allocation-date").value = date;
@@ -2195,7 +2210,7 @@ function updateDayAutoExitEditor() {
     : "";
 }
 
-function openDayDialog(date) {
+function openDayDialog(date, { focusTimes = false } = {}) {
   if (state.calendarScope !== "mine") return;
   const day = state.days.get(date) || defaultDay(date);
   $("#day-date").value = date;
@@ -2218,6 +2233,12 @@ function openDayDialog(date) {
   const dialog = $("#day-dialog");
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
+  if (focusTimes) {
+    window.requestAnimationFrame(() => {
+      $("#day-times-field").scrollIntoView({ block: "center", behavior: "smooth" });
+      $("#day-entry-time").focus({ preventScroll: true });
+    });
+  }
 }
 
 function closeDayDialog() {
@@ -4307,7 +4328,7 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.0.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.1.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
@@ -4530,8 +4551,16 @@ function bindEvents() {
     if (projectsEnabled()) await recalculateAutomaticAllocationsForDay(date);
     showToast(`Oggi lavori: ${button.dataset.location === "smart" ? "Casa" : DAY_TYPES[button.dataset.location].label}.`);
   }));
+  $("#edit-today-times").addEventListener("click", () => openDayDialog(isoDateLocal(), { focusTimes: true }));
   $("#primary-action").addEventListener("click", () => {
-    const day = state.days.get(isoDateLocal()) || defaultDay(isoDateLocal());
+    const date = isoDateLocal();
+    const savedDay = state.days.get(date) || null;
+    if (!selectedHomeModeForToday(savedDay)) {
+      $(".location-choice").scrollIntoView({ block: "center", behavior: "smooth" });
+      $(".location-option:not([hidden])")?.focus({ preventScroll: true });
+      return showToast("Scegli prima da dove lavori oggi.");
+    }
+    const day = savedDay || defaultDay(date);
     const result = calculateTrackedDay(day, new Date());
     if (result.state === "not_started") recordAction("entry");
     else if (result.state === "working") recordAction("pause");
