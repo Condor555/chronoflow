@@ -53,6 +53,10 @@ import {
   splitEvenMinutes
 } from "./project-allocation-policy.mjs";
 import {
+  allocationDialogSeed,
+  mergeCreatedAllocations
+} from "./allocation-dialog-policy.mjs";
+import {
   applyHomeModeToDay,
   dayHasRecordedActivity,
   effectiveDayMode,
@@ -1950,6 +1954,22 @@ function renderAllocationProjectPicker() {
   renderAllocationHoursEditor();
 }
 
+function resetAllocationDialogState() {
+  state.editingAllocationId = null;
+  state.allocationSelectedProjects = new Set();
+  state.allocationManualHours = new Map();
+  $("#allocation-id").value = "";
+  $("#allocation-date").value = "";
+  $("#allocation-project-search").value = "";
+  $("#allocation-note").value = "";
+  $("#allocation-error").hidden = true;
+  $("#allocation-project-options").replaceChildren();
+  $("#allocation-hours-list").replaceChildren();
+  $("#allocation-worked-summary").textContent = "";
+  const automatic = $('input[name="allocation-method"][value="automatic"]');
+  if (automatic) automatic.checked = true;
+}
+
 function openAllocationDialog(date, allocationId = null) {
   if (!projectsEnabled()) return;
   const activeProjects = [...state.projects.values()].filter((project) => project.is_active);
@@ -1959,22 +1979,34 @@ function openAllocationDialog(date, allocationId = null) {
     openSettingsSection($("#project-settings"), { focus: true, scroll: true });
     return;
   }
-  const allocation = allocationId ? allAllocations().find((item) => item.id === allocationId) : null;
   const existing = allocationsForDate(date);
-  state.editingAllocationId = allocation?.id || null;
-  state.allocationSelectedProjects = new Set(existing.map((item) => item.project_id));
-  state.allocationManualHours = new Map(existing.map((item) => [item.project_id, minutesToHoursInput(item.duration_minutes)]));
-  $("#allocation-id").value = allocation?.id || "";
+  const seed = allocationDialogSeed({
+    allocations: existing,
+    allocationId,
+    minutesToHours: minutesToHoursInput
+  });
+  if (allocationId && !seed.allocation) {
+    showToast("L’attività da modificare non è più disponibile.");
+    return;
+  }
+
+  // Ogni apertura parte da uno stato transitorio nuovo. Le allocazioni della
+  // giornata possono inizializzare il picker soltanto quando l'utente ha
+  // premuto esplicitamente “Modifica” su una registrazione esistente.
+  resetAllocationDialogState();
+  state.editingAllocationId = seed.editingAllocationId;
+  state.allocationSelectedProjects = new Set(seed.selectedProjectIds);
+  state.allocationManualHours = new Map(seed.manualHours);
+  $("#allocation-id").value = seed.editingAllocationId || "";
   $("#allocation-date").value = date;
-  $("#allocation-dialog-title").textContent = existing.length ? "Modifica attività" : "Registra attività";
+  $("#allocation-dialog-title").textContent = seed.title;
   $("#allocation-dialog-description").textContent = `${new Intl.DateTimeFormat("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${date}T12:00:00`))}. Se non indichi ore, Chrono Flow divide automaticamente l’orario lavorato.`;
   $("#allocation-project-search").value = "";
-  const method = existing.length && existing.every((item) => item.allocation_method === "automatic") ? "automatic" : existing.length ? "hours" : "automatic";
-  const methodControl = $(`input[name="allocation-method"][value="${method}"]`);
+  const methodControl = $(`input[name="allocation-method"][value="${seed.method}"]`);
   if (methodControl) methodControl.checked = true;
-  $("#allocation-note").value = allocation?.note || "";
+  $("#allocation-note").value = seed.note;
   $("#allocation-error").hidden = true;
-  $("#delete-allocation").hidden = !allocation;
+  $("#delete-allocation").hidden = seed.mode !== "edit";
   renderAllocationProjectPicker();
   $("#allocation-dialog").showModal();
   window.requestAnimationFrame(() => $("#allocation-project-search").focus());
@@ -4328,7 +4360,7 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.1.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.2.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
@@ -4493,7 +4525,7 @@ function bindEvents() {
   $("#add-today-allocation").addEventListener("click", () => openAllocationDialog(isoDateLocal()));
   $("#add-day-allocation").addEventListener("click", () => openAllocationDialog($("#day-date").value));
   $("#close-allocation-dialog").addEventListener("click", () => $("#allocation-dialog").close());
-  $("#allocation-dialog").addEventListener("cancel", () => { state.editingAllocationId = null; });
+  $("#allocation-dialog").addEventListener("close", resetAllocationDialogState);
   $("#allocation-project-search").addEventListener("input", renderAllocationProjectPicker);
   $$('input[name="allocation-method"]').forEach((control) => control.addEventListener("change", renderAllocationHoursEditor));
   $("#allocation-form").addEventListener("submit", async (event) => {
@@ -4502,8 +4534,10 @@ function bindEvents() {
     errorBox.hidden = true;
     try {
       const date = $("#allocation-date").value;
+      const editingExisting = Boolean(state.editingAllocationId);
       const projectIds = allocationSelectedProjectIds();
-      const existingByProject = new Map(allocationsForDate(date).map((item) => [item.project_id, item]));
+      const existing = allocationsForDate(date);
+      const existingByProject = new Map(existing.map((item) => [item.project_id, item]));
       const manualHours = Object.fromEntries(state.allocationManualHours);
       const durations = buildAllocationDurations({
         mode: allocationMethod(),
@@ -4513,7 +4547,7 @@ function bindEvents() {
       });
       const note = $("#allocation-note").value.trim();
       const method = allocationMethod();
-      await replaceDayAllocations(date, durations.map(({ projectId, durationMinutes }) => ({
+      const submitted = durations.map(({ projectId, durationMinutes }) => ({
         id: existingByProject.get(projectId)?.id || crypto.randomUUID(),
         user_id: state.user.id,
         project_id: projectId,
@@ -4523,9 +4557,11 @@ function bindEvents() {
         duration_minutes: durationMinutes,
         allocation_method: method,
         note: note || existingByProject.get(projectId)?.note || ""
-      })));
+      }));
+      const next = editingExisting ? submitted : mergeCreatedAllocations(existing, submitted);
+      await replaceDayAllocations(date, next);
+      if (!editingExisting && projectsEnabled()) await recalculateAutomaticAllocationsForDay(date);
       $("#allocation-dialog").close();
-      state.editingAllocationId = null;
       showToast("Commesse della giornata salvate.");
     } catch (error) {
       errorBox.textContent = friendlyError(error);
@@ -4539,7 +4575,6 @@ function bindEvents() {
     if (!id) return;
     await deleteAllocation(id, date);
     $("#allocation-dialog").close();
-    state.editingAllocationId = null;
     showToast("Attività eliminata.");
   });
   $$(".location-option").forEach((button) => button.addEventListener("click", async () => {

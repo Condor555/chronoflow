@@ -8,7 +8,7 @@ const [html, app, css, sql, methodSql, worker, pkg] = await Promise.all([
   readFile(new URL('../styles.css', import.meta.url), 'utf8'),
   readFile(new URL('../supabase/migrations/20261127_330_projects_allocations.sql', import.meta.url), 'utf8'),
   readFile(new URL('../supabase/migrations/20261127_331_allocation_method.sql', import.meta.url), 'utf8'),
-  readFile(new URL('../sw.v3.4.1.js', import.meta.url), 'utf8'),
+  readFile(new URL('../sw.v3.4.2.js', import.meta.url), 'utf8'),
   readFile(new URL('../package.json', import.meta.url), 'utf8')
 ]);
 
@@ -47,7 +47,7 @@ test('il modello dati resta separato e la migration 3.3.1 è solo additiva', () 
 });
 
 test('salvataggio multiplo evita duplicati logici per commessa e giornata', () => {
-  assert.match(app, /const existingByProject = new Map\(allocationsForDate\(date\)\.map/);
+  assert.match(app, /const existing = allocationsForDate\(date\);[\s\S]*const existingByProject = new Map\(existing\.map/);
   assert.match(app, /existingByProject\.get\(projectId\)\?\.id \|\| crypto\.randomUUID\(\)/);
   assert.match(app, /state\.allocations\.set\(date, normalized\)/);
 });
@@ -61,9 +61,9 @@ test('le allocazioni automatiche vengono ricalcolate dopo modifiche di orari o m
 test('backup, offline queue e cache-safe worker includono le nuove entità e policy', () => {
   assert.match(app, /projectQueueKey/);
   assert.match(app, /flushProjectQueue/);
-  assert.match(worker, /chrono-flow-v3\.4\.1-home-daily-entry/);
-  assert.match(worker, /app\.v3\.4\.1\.mjs/);
-  assert.equal(JSON.parse(pkg).version, '3.4.1');
+  assert.match(worker, /chrono-flow-v3\.4\.2-allocation-modal-reset/);
+  assert.match(worker, /app\.v3\.4\.2\.mjs/);
+  assert.equal(JSON.parse(pkg).version, '3.4.2');
 });
 
 test('stili mobile-first e focus/accessibilità sono presenti', () => {

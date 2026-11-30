@@ -8,7 +8,7 @@ import {
 const [html, app, worker, pkg] = await Promise.all([
   readFile(new URL('../index.html', import.meta.url), 'utf8'),
   readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
-  readFile(new URL('../sw.v3.4.1.js', import.meta.url), 'utf8'),
+  readFile(new URL('../sw.v3.4.2.js', import.meta.url), 'utf8'),
   readFile(new URL('../package.json', import.meta.url), 'utf8')
 ]);
 
@@ -45,14 +45,16 @@ test('dalla Home si apre direttamente la modifica di ingresso, pausa e uscita', 
 
 test('Registra attività non preseleziona commesse predefinite o recenti', () => {
   const openAllocation = app.slice(app.indexOf('function openAllocationDialog'), app.indexOf('function minutesFromTimeRange'));
-  assert.match(openAllocation, /state\.allocationSelectedProjects = new Set\(existing\.map/);
+  assert.match(openAllocation, /allocationDialogSeed\(\{[\s\S]*allocationId/);
+  assert.match(openAllocation, /resetAllocationDialogState\(\)/);
+  assert.match(openAllocation, /new Set\(seed\.selectedProjectIds\)/);
   assert.doesNotMatch(openAllocation, /preferredProjectId|recentProjectIds/);
 });
 
-test('la shell 3.4.1 usa entry point e service worker immutabili', () => {
-  assert.equal(JSON.parse(pkg).version, '3.4.1');
-  assert.match(html, /data-build="3\.4\.1"/);
-  assert.match(html, /src\/app\.v3\.4\.1\.mjs/);
-  assert.match(worker, /chrono-flow-v3\.4\.1-home-daily-entry/);
-  assert.match(worker, /styles\.css\?v=3\.4\.1/);
+test('la shell 3.4.2 usa entry point e service worker immutabili', () => {
+  assert.equal(JSON.parse(pkg).version, '3.4.2');
+  assert.match(html, /data-build="3\.4\.2"/);
+  assert.match(html, /src\/app\.v3\.4\.2\.mjs/);
+  assert.match(worker, /chrono-flow-v3\.4\.2-allocation-modal-reset/);
+  assert.match(worker, /styles\.css\?v=3\.4\.2/);
 });
