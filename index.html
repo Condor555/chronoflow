@@ -1,8 +1,41 @@
 <!doctype html>
-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.2">
+<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.3">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <script>
+  (function () {
+    'use strict';
+    // Remove credentials left by any older native GET form submission before
+    // loading styles, modules, analytics or third-party resources.
+    try {
+      var url = new URL(window.location.href);
+      var changed = false;
+      ['email', 'password', 'display-name'].forEach(function (name) {
+        if (url.searchParams.has(name)) {
+          url.searchParams.delete(name);
+          changed = true;
+        }
+      });
+      if (changed) history.replaceState(null, document.title, url.pathname + (url.search ? url.search : '') + url.hash);
+    } catch (_) {}
+
+    // Capture submit before the module graph starts. If app.js never binds its
+    // Supabase handler, credentials must still never reach the URL or static host.
+    window.__chronoFlowAuthReady = false;
+    document.addEventListener('submit', function (event) {
+      if (!event.target || event.target.id !== 'auth-form') return;
+      event.preventDefault();
+      if (window.__chronoFlowAuthReady) return;
+      var error = document.getElementById('auth-error');
+      if (error) {
+        error.textContent = 'Accesso non ancora disponibile. Attendi il caricamento dell’app o usa Ripristina.';
+        error.hidden = false;
+      }
+    }, true);
+  }());
+  </script>
   <meta name="theme-color" content="#102a43">
   <meta name="description" content="Chrono Flow: organizza orari, smart working, trasferte e assenze in un unico ritmo.">
   <meta name="apple-mobile-web-app-title" content="Chrono Flow">
@@ -11,7 +44,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=3.4.3.2">
+  <link rel="stylesheet" href="styles.css?v=3.4.3.3">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Vai al contenuto</a>
@@ -65,22 +98,22 @@
         <button id="show-register" class="segment" type="button" aria-pressed="false">Crea account</button>
       </div>
 
-      <form id="auth-form" novalidate>
+      <form id="auth-form" method="post" action="./" novalidate>
         <div id="display-name-field" class="field" hidden>
           <label for="display-name">Come vuoi essere chiamato?</label>
-          <input id="display-name" name="display-name" autocomplete="name" maxlength="80">
+          <input id="display-name" autocomplete="name" maxlength="80">
         </div>
         <div class="field">
           <label for="email">Email</label>
-          <input id="email" name="email" type="email" inputmode="email" autocomplete="email" required>
+          <input id="email" type="email" inputmode="email" autocomplete="email" required>
         </div>
         <div class="field">
           <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" minlength="8" required aria-describedby="password-hint">
+          <input id="password" type="password" autocomplete="current-password" minlength="8" required aria-describedby="password-hint">
           <p id="password-hint" class="field-hint">Almeno 8 caratteri.</p>
         </div>
         <p id="auth-error" class="form-error" role="alert" tabindex="-1" hidden></p>
-        <button id="auth-submit" class="button primary full" type="submit">Accedi</button>
+        <button id="auth-submit" class="button primary full" type="submit" disabled>Caricamento accesso…</button>
       </form>
       <button id="reset-password" class="button text-button" type="button">Invia link per reimpostare la password</button>
     </div>
@@ -1209,6 +1242,10 @@
       <p class="eyebrow">Chrono Flow</p>
       <h1 id="bootstrap-recovery-title">Avvio non completato</h1>
       <p id="bootstrap-recovery-message">La shell dell’app non è stata caricata. Puoi riprovare senza perdere i dati locali.</p>
+      <details id="bootstrap-diagnostics-panel">
+        <summary>Diagnostica tecnica</summary>
+        <pre id="bootstrap-diagnostics" class="bootstrap-diagnostics">Verifica asset in attesa…</pre>
+      </details>
       <div class="button-row">
         <button id="bootstrap-retry" class="button primary" type="button">Riprova</button>
         <button id="bootstrap-reset" class="button secondary" type="button">Aggiorna la copia dell’app</button>
@@ -1221,10 +1258,70 @@
     'use strict';
     var completed = false;
     var recovering = false;
+    var watchdog = null;
+    var lastError = '';
     var loading = document.getElementById('loading-view');
     var recovery = document.getElementById('bootstrap-recovery');
     var retry = document.getElementById('bootstrap-retry');
     var reset = document.getElementById('bootstrap-reset');
+    var diagnostics = document.getElementById('bootstrap-diagnostics');
+    var requiredAssets = [
+      { path: './index.html', type: 'text/html', marker: 'data-build="3.4.3.3"' },
+      { path: './styles.css?v=3.4.3.3', type: 'text/css' },
+      { path: './src/app.v3.4.3.3.mjs', type: 'javascript', marker: "./app.js?v=3.4.3.3" },
+      { path: './src/app.js?v=3.4.3.3', type: 'javascript', marker: 'async function initialize()' },
+      { path: './src/config.js?v=3.4.3.3', type: 'javascript', marker: 'SUPABASE_URL' },
+      { path: './src/supabase-client.v3.0.3.mjs?v=3.4.3.3', type: 'javascript', marker: "./config.js" },
+      { path: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm', type: 'javascript', marker: 'createClient', crossOrigin: true },
+      { path: './src/notification-center.v3.4.3.2.mjs', type: 'javascript' },
+      { path: './sw.v3.4.3.3.js', type: 'javascript', marker: 'chrono-flow-v3.4.3.3' }
+    ];
+
+    function setDiagnostics(lines) {
+      if (diagnostics) diagnostics.textContent = lines.join('\n');
+    }
+
+    function expectedMime(expected, actual) {
+      if (expected === 'javascript') return /javascript|ecmascript/i.test(actual);
+      return actual.toLowerCase().indexOf(expected) !== -1;
+    }
+
+    function inspectAsset(asset) {
+      var url = new URL(asset.path, document.baseURI);
+      url.searchParams.set('diagnostic', String(Date.now()));
+      return fetch(url.toString(), { cache: 'no-store', credentials: asset.crossOrigin ? 'omit' : 'same-origin', redirect: 'follow' }).then(function (response) {
+        return response.text().then(function (body) {
+          var type = response.headers.get('content-type') || '(MIME assente)';
+          var valid = response.ok && expectedMime(asset.type, type) && (!asset.marker || body.indexOf(asset.marker) !== -1);
+          return {
+            path: asset.path,
+            valid: valid,
+            status: response.status,
+            type: type,
+            finalUrl: response.url,
+            detail: !response.ok ? 'HTTP non valido' : !expectedMime(asset.type, type) ? 'MIME errato' : asset.marker && body.indexOf(asset.marker) === -1 ? 'contenuto/versione non attesi' : 'OK'
+          };
+        });
+      }).catch(function (error) {
+        return { path: asset.path, valid: false, status: 0, type: '', finalUrl: url.toString(), detail: String(error && error.message || error) };
+      });
+    }
+
+    function runDiagnostics() {
+      var lines = ['Base: ' + document.baseURI, 'Build attesa: 3.4.3.3'];
+      if (lastError) lines.push('Ultimo errore JS: ' + lastError);
+      setDiagnostics(lines.concat(['Verifica asset…']));
+      return Promise.all(requiredAssets.map(inspectAsset)).then(function (results) {
+        results.forEach(function (item) {
+          lines.push((item.valid ? 'OK   ' : 'FAIL ') + item.path + ' — ' + item.status + ' — ' + item.type + ' — ' + item.detail);
+        });
+        if (navigator.serviceWorker) {
+          lines.push('Controller SW: ' + (navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : 'nessuno'));
+        }
+        setDiagnostics(lines);
+        return { valid: results.every(function (item) { return item.valid; }), results: results, lines: lines };
+      });
+    }
 
     function loadingFinished() {
       return !loading || loading.hidden === true;
@@ -1233,12 +1330,14 @@
     function complete() {
       if (recovering) return;
       completed = true;
+      if (watchdog) window.clearTimeout(watchdog);
       if (recovery) recovery.hidden = true;
     }
 
     function recover(message) {
       if (completed || loadingFinished()) return complete();
       recovering = true;
+      if (watchdog) window.clearTimeout(watchdog);
       loading.hidden = true;
       var auth = document.getElementById('auth-view');
       var shell = document.getElementById('app-shell');
@@ -1249,6 +1348,7 @@
       if (recovery) recovery.hidden = false;
       var copy = document.getElementById('bootstrap-recovery-message');
       if (copy && message) copy.textContent = message;
+      runDiagnostics();
     }
 
     window.__chronoFlowBootstrapComplete = complete;
@@ -1261,20 +1361,31 @@
     }
 
     window.addEventListener('error', function (event) {
+      lastError = event.message || (event.error && event.error.message) || 'Errore JavaScript non specificato';
       if (!loadingFinished()) window.setTimeout(function () {
         recover('Un file dell’app non è stato caricato correttamente. Puoi aggiornare la copia locale e riprovare.');
       }, 1200);
     });
-    window.addEventListener('unhandledrejection', function () {
+    window.addEventListener('unhandledrejection', function (event) {
+      lastError = String(event.reason && event.reason.message || event.reason || 'Promise rifiutata');
       if (!loadingFinished()) window.setTimeout(function () {
         recover('L’avvio si è interrotto. Puoi aggiornare la copia locale e riprovare.');
       }, 1200);
     });
 
     retry.addEventListener('click', function () {
-      var url = new URL(window.location.href);
-      url.searchParams.set('bootstrap', String(Date.now()));
-      window.location.replace(url.toString());
+      retry.disabled = true;
+      runDiagnostics().then(function (report) {
+        retry.disabled = false;
+        if (!report.valid) {
+          var panel = document.getElementById('bootstrap-diagnostics-panel');
+          if (panel) panel.open = true;
+          return;
+        }
+        var url = new URL('./index.html', document.baseURI);
+        url.searchParams.set('bootstrap', String(Date.now()));
+        window.location.replace(url.toString());
+      });
     });
     reset.addEventListener('click', function () {
       var unregister = Promise.resolve();
@@ -1283,6 +1394,7 @@
           return Promise.all(items.map(function (item) { return item.unregister(); }));
         });
       }
+      reset.disabled = true;
       unregister.then(function () {
         if (!window.caches || !caches.keys) return null;
         return caches.keys().then(function (keys) {
@@ -1290,22 +1402,32 @@
             .map(function (key) { return caches.delete(key); }));
         });
       }).then(function () {
+        return runDiagnostics();
+      }).then(function (report) {
+        reset.disabled = false;
+        if (!report.valid) {
+          var panel = document.getElementById('bootstrap-diagnostics-panel');
+          if (panel) panel.open = true;
+          return;
+        }
         window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
-      }, function () {
-        window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
+      }, function (error) {
+        reset.disabled = false;
+        lastError = 'Pulizia worker/cache non riuscita: ' + String(error && error.message || error);
+        runDiagnostics();
       });
     });
 
     if (navigator.serviceWorker) {
-      navigator.serviceWorker.register('./sw.v3.4.3.2.js', { updateViaCache: 'none' }).catch(function () {});
+      navigator.serviceWorker.register('./sw.v3.4.3.3.js', { updateViaCache: 'none' }).catch(function (error) { lastError = 'Registrazione SW: ' + String(error && error.message || error); });
     }
 
-    window.setTimeout(function () {
+    watchdog = window.setTimeout(function () {
       recover('L’avvio ha superato il tempo massimo. Aggiorna la copia dell’app oppure riprova.');
     }, 12000);
   }());
   </script>
-  <script type="module" src="src/app.v3.4.3.2.mjs"></script>
+  <script type="module" src="src/app.v3.4.3.3.mjs"></script>
   <script nomodule>
     window.__chronoFlowBootstrapRecover && window.__chronoFlowBootstrapRecover('Questo browser non supporta i moduli JavaScript richiesti. Aggiorna il browser o usa una versione recente di Edge, Chrome, Safari o Firefox.');
   </script>

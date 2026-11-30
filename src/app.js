@@ -4507,23 +4507,8 @@ async function loadApplication(user) {
   loadLocalCache();
   loadProjectCache();
   updateNotificationBadge();
-  try {
-    await fetchProfile();
-    await Promise.all([
-      refreshTodayFromCloud({ render: false }),
-      fetchMonth(state.calendarMonth),
-      fetchChildSicknessUsage(),
-      fetchSundayHolidayRecoveryUsage(),
-      projectsEnabled() ? fetchProjectData({
-        start: `${state.calendarMonth.getFullYear()}-01-01`,
-        end: `${state.calendarMonth.getFullYear()}-12-31`
-      }) : Promise.resolve()
-    ]);
-  } catch (error) {
-    if (!state.days.size) {
-      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
-    }
-  }
+  // A restored session reaches Home from local cache before remote queries.
+  // Profile/day synchronization must never hold the bootstrap UI hostage.
   $("#loading-view").hidden = true;
   $("#auth-view").hidden = true;
   $("#configuration-view").hidden = true;
@@ -4538,6 +4523,28 @@ async function loadApplication(user) {
   syncHomeClock();
   updateSyncStatus();
   handleNotificationDeepLink();
+  window.__chronoFlowBootstrapComplete?.();
+  try {
+    await withTimeout((async () => {
+      await fetchProfile();
+      await Promise.all([
+        refreshTodayFromCloud({ render: false }),
+        fetchMonth(state.calendarMonth),
+        fetchChildSicknessUsage(),
+        fetchSundayHolidayRecoveryUsage(),
+        projectsEnabled() ? fetchProjectData({
+          start: `${state.calendarMonth.getFullYear()}-01-01`,
+          end: `${state.calendarMonth.getFullYear()}-12-31`
+        }) : Promise.resolve()
+      ]);
+    })(), 10000, "Caricamento dati iniziali");
+    renderCurrentViews();
+    renderAccount();
+  } catch (error) {
+    if (!state.days.size) {
+      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
+    }
+  }
   flushQueue();
   flushProjectQueue();
   offerLegacyMigration();
@@ -4577,6 +4584,7 @@ function showAuth() {
   $("#app-shell").hidden = true;
   $("#configuration-view").hidden = true;
   $("#auth-view").hidden = false;
+  window.__chronoFlowBootstrapComplete?.();
   $("#email").focus();
 }
 
@@ -4606,31 +4614,51 @@ async function handleAuthSubmit(event) {
   if (!form.reportValidity()) return;
   const email = $("#email").value.trim();
   const password = $("#password").value;
-  $("#auth-submit").disabled = true;
-  $("#auth-submit").textContent = state.authMode === "register" ? "Creazione account…" : "Accesso…";
-
-  let result;
-  if (state.authMode === "register") {
-    result = await state.supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { display_name: $("#display-name").value.trim() } }
-    });
-  } else {
-    result = await state.supabase.auth.signInWithPassword({ email, password });
-  }
-
-  $("#auth-submit").disabled = false;
-  switchAuthMode(state.authMode);
-  if (result.error) {
-    errorBox.textContent = friendlyError(result.error);
+  if (!state.supabase?.auth) {
+    errorBox.textContent = "Servizio di accesso non inizializzato. Usa Ripristina oppure ricarica l’app.";
     errorBox.hidden = false;
     errorBox.focus();
     return;
   }
-  if (state.authMode === "register" && !result.data.session) {
-    showToast("Account creato. Apri l’email di conferma prima di accedere.");
-    switchAuthMode("login");
+  if (!navigator.onLine) {
+    errorBox.textContent = "Connessione assente. Ricollegati a Internet e riprova.";
+    errorBox.hidden = false;
+    errorBox.focus();
+    return;
+  }
+
+  const mode = state.authMode;
+  $("#auth-submit").disabled = true;
+  $("#auth-submit").textContent = mode === "register" ? "Creazione account…" : "Accesso…";
+  try {
+    const result = mode === "register"
+      ? await state.supabase.auth.signUp({
+        email,
+        password,
+        options: { data: { display_name: $("#display-name").value.trim() } }
+      })
+      : await state.supabase.auth.signInWithPassword({ email, password });
+
+    if (result.error) {
+      errorBox.textContent = friendlyError(result.error);
+      errorBox.hidden = false;
+      errorBox.focus();
+      return;
+    }
+    if (mode === "register" && !result.data.session) {
+      showToast("Account creato. Apri l’email di conferma prima di accedere.");
+      switchAuthMode("login");
+    }
+  } catch (error) {
+    errorBox.textContent = /failed to fetch|network|load failed|timeout/i.test(String(error?.message || error))
+      ? "Il servizio di accesso non risponde. La rete del dispositivo è disponibile, ma la richiesta a Supabase non è riuscita. Riprova."
+      : friendlyError(error);
+    errorBox.hidden = false;
+    errorBox.focus();
+  } finally {
+    $("#password").value = "";
+    $("#auth-submit").disabled = false;
+    $("#auth-submit").textContent = state.authMode === "register" ? "Crea il mio account" : "Accedi";
   }
 }
 
@@ -4643,7 +4671,7 @@ function registerServiceWorker() {
     window.location.reload();
   });
   navigator.serviceWorker
-    .register("./sw.v3.4.3.2.js", { updateViaCache: "none" })
+    .register("./sw.v3.4.3.3.js", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
@@ -4654,9 +4682,13 @@ async function initialize() {
   if (!configured || !supabase) {
     $("#loading-view").hidden = true;
     $("#configuration-view").hidden = false;
+    window.__chronoFlowBootstrapComplete?.();
     return;
   }
   state.supabase = supabase;
+  window.__chronoFlowAuthReady = true;
+  $("#auth-submit").disabled = false;
+  switchAuthMode(state.authMode);
   state.supabase.auth.onAuthStateChange((event, session) => {
     if (event === "INITIAL_SESSION") return;
     if (event === "SIGNED_OUT") {

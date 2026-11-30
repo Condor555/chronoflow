@@ -1,6 +1,6 @@
 {
   "name": "chrono-flow",
-  "version": "3.4.3-hotfix.2",
+  "version": "3.4.3-hotfix.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,9 @@
     "test:static": "node --test tests/hardening-v3.4.3.test.mjs tests/security-contract-v3.4.0.test.mjs",
     "test:responsive": "node tests/responsive-matrix-v3.4.3.mjs",
     "test:definitive": "node --test tests/definitive-bootstrap-v3.4.3.2.test.mjs tests/notifications-v3.4.3.2.test.mjs tests/day-source-of-truth.test.mjs tests/project-allocation-policy.test.mjs tests/calendar-sharing-v3.4.0.test.mjs tests/security-contract-v3.4.0.test.mjs",
-    "verify:static": "node tests/verify-static-deploy-v3.4.3.2.mjs",
-    "check:definitive": "node --check src/app.v3.4.3.2.mjs && node --check src/app.js && node --check src/notification-center.v3.4.3.2.mjs && node --check src/calendar-invitation-inbox.mjs && node --check sw.v3.4.3.2.js && npm run verify:static && npm run test:definitive"
+    "verify:static": "node tests/verify-static-deploy-v3.4.3.3.mjs",
+    "check:definitive": "node --check src/app.v3.4.3.2.mjs && node --check src/app.js && node --check src/notification-center.v3.4.3.2.mjs && node --check src/calendar-invitation-inbox.mjs && node --check sw.v3.4.3.2.js && npm run verify:static && npm run test:definitive",
+    "test:auth": "node --test tests/auth-security-v3.4.3.3.test.mjs tests/github-pages-e2e-v3.4.3.3.test.mjs",
+    "check:auth-hotfix": "node --check src/app.v3.4.3.3.mjs && node --check src/app.js && node --check src/supabase-client.v3.0.3.mjs && node --check sw.v3.4.3.3.js && npm run verify:static && npm run test:auth && node --test tests/notifications-v3.4.3.2.test.mjs tests/day-source-of-truth.test.mjs tests/project-allocation-policy.test.mjs"
   }
 }

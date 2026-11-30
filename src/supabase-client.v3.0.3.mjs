@@ -1,5 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import * as config from '../config.js';
+// config.js lives beside this module in the deployed GitHub Pages /src/ folder.
+// Keeping this path relative preserves the /chronoflow/ project subpath.
+import * as config from './config.js';
 
 /**
  * Contratto Chrono Flow 2.9.4:

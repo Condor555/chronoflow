@@ -1,0 +1,620 @@
+--- a/index.html
++++ b/index.html
+@@ -1,8 +1,41 @@
+ <!doctype html>
+-<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.2">
++<html lang="it" data-chrono-flow-ui="2.9.4-restored" data-build="3.4.3.3">
+ <head>
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
++  <meta name="referrer" content="no-referrer">
++  <script>
++  (function () {
++    'use strict';
++    // Remove credentials left by any older native GET form submission before
++    // loading styles, modules, analytics or third-party resources.
++    try {
++      var url = new URL(window.location.href);
++      var changed = false;
++      ['email', 'password', 'display-name'].forEach(function (name) {
++        if (url.searchParams.has(name)) {
++          url.searchParams.delete(name);
++          changed = true;
++        }
++      });
++      if (changed) history.replaceState(null, document.title, url.pathname + (url.search ? url.search : '') + url.hash);
++    } catch (_) {}
++
++    // Capture submit before the module graph starts. If app.js never binds its
++    // Supabase handler, credentials must still never reach the URL or static host.
++    window.__chronoFlowAuthReady = false;
++    document.addEventListener('submit', function (event) {
++      if (!event.target || event.target.id !== 'auth-form') return;
++      event.preventDefault();
++      if (window.__chronoFlowAuthReady) return;
++      var error = document.getElementById('auth-error');
++      if (error) {
++        error.textContent = 'Accesso non ancora disponibile. Attendi il caricamento dell’app o usa Ripristina.';
++        error.hidden = false;
++      }
++    }, true);
++  }());
++  </script>
+   <meta name="theme-color" content="#102a43">
+   <meta name="description" content="Chrono Flow: organizza orari, smart working, trasferte e assenze in un unico ritmo.">
+   <meta name="apple-mobile-web-app-title" content="Chrono Flow">
+@@ -11,7 +44,7 @@
+   <link rel="manifest" href="manifest.webmanifest">
+   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+-  <link rel="stylesheet" href="styles.css?v=3.4.3.2">
++  <link rel="stylesheet" href="styles.css?v=3.4.3.3">
+ </head>
+ <body>
+   <a class="skip-link" href="#main-content">Vai al contenuto</a>
+@@ -65,22 +98,22 @@
+         <button id="show-register" class="segment" type="button" aria-pressed="false">Crea account</button>
+       </div>
+ 
+-      <form id="auth-form" novalidate>
++      <form id="auth-form" method="post" action="./" novalidate>
+         <div id="display-name-field" class="field" hidden>
+           <label for="display-name">Come vuoi essere chiamato?</label>
+-          <input id="display-name" name="display-name" autocomplete="name" maxlength="80">
++          <input id="display-name" autocomplete="name" maxlength="80">
+         </div>
+         <div class="field">
+           <label for="email">Email</label>
+-          <input id="email" name="email" type="email" inputmode="email" autocomplete="email" required>
++          <input id="email" type="email" inputmode="email" autocomplete="email" required>
+         </div>
+         <div class="field">
+           <label for="password">Password</label>
+-          <input id="password" name="password" type="password" autocomplete="current-password" minlength="8" required aria-describedby="password-hint">
++          <input id="password" type="password" autocomplete="current-password" minlength="8" required aria-describedby="password-hint">
+           <p id="password-hint" class="field-hint">Almeno 8 caratteri.</p>
+         </div>
+         <p id="auth-error" class="form-error" role="alert" tabindex="-1" hidden></p>
+-        <button id="auth-submit" class="button primary full" type="submit">Accedi</button>
++        <button id="auth-submit" class="button primary full" type="submit" disabled>Caricamento accesso…</button>
+       </form>
+       <button id="reset-password" class="button text-button" type="button">Invia link per reimpostare la password</button>
+     </div>
+@@ -1209,6 +1242,10 @@
+       <p class="eyebrow">Chrono Flow</p>
+       <h1 id="bootstrap-recovery-title">Avvio non completato</h1>
+       <p id="bootstrap-recovery-message">La shell dell’app non è stata caricata. Puoi riprovare senza perdere i dati locali.</p>
++      <details id="bootstrap-diagnostics-panel">
++        <summary>Diagnostica tecnica</summary>
++        <pre id="bootstrap-diagnostics" class="bootstrap-diagnostics">Verifica asset in attesa…</pre>
++      </details>
+       <div class="button-row">
+         <button id="bootstrap-retry" class="button primary" type="button">Riprova</button>
+         <button id="bootstrap-reset" class="button secondary" type="button">Aggiorna la copia dell’app</button>
+@@ -1221,10 +1258,70 @@
+     'use strict';
+     var completed = false;
+     var recovering = false;
++    var watchdog = null;
++    var lastError = '';
+     var loading = document.getElementById('loading-view');
+     var recovery = document.getElementById('bootstrap-recovery');
+     var retry = document.getElementById('bootstrap-retry');
+     var reset = document.getElementById('bootstrap-reset');
++    var diagnostics = document.getElementById('bootstrap-diagnostics');
++    var requiredAssets = [
++      { path: './index.html', type: 'text/html', marker: 'data-build="3.4.3.3"' },
++      { path: './styles.css?v=3.4.3.3', type: 'text/css' },
++      { path: './src/app.v3.4.3.3.mjs', type: 'javascript', marker: "./app.js?v=3.4.3.3" },
++      { path: './src/app.js?v=3.4.3.3', type: 'javascript', marker: 'async function initialize()' },
++      { path: './src/config.js?v=3.4.3.3', type: 'javascript', marker: 'SUPABASE_URL' },
++      { path: './src/supabase-client.v3.0.3.mjs?v=3.4.3.3', type: 'javascript', marker: "./config.js" },
++      { path: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm', type: 'javascript', marker: 'createClient', crossOrigin: true },
++      { path: './src/notification-center.v3.4.3.2.mjs', type: 'javascript' },
++      { path: './sw.v3.4.3.3.js', type: 'javascript', marker: 'chrono-flow-v3.4.3.3' }
++    ];
++
++    function setDiagnostics(lines) {
++      if (diagnostics) diagnostics.textContent = lines.join('\n');
++    }
++
++    function expectedMime(expected, actual) {
++      if (expected === 'javascript') return /javascript|ecmascript/i.test(actual);
++      return actual.toLowerCase().indexOf(expected) !== -1;
++    }
++
++    function inspectAsset(asset) {
++      var url = new URL(asset.path, document.baseURI);
++      url.searchParams.set('diagnostic', String(Date.now()));
++      return fetch(url.toString(), { cache: 'no-store', credentials: asset.crossOrigin ? 'omit' : 'same-origin', redirect: 'follow' }).then(function (response) {
++        return response.text().then(function (body) {
++          var type = response.headers.get('content-type') || '(MIME assente)';
++          var valid = response.ok && expectedMime(asset.type, type) && (!asset.marker || body.indexOf(asset.marker) !== -1);
++          return {
++            path: asset.path,
++            valid: valid,
++            status: response.status,
++            type: type,
++            finalUrl: response.url,
++            detail: !response.ok ? 'HTTP non valido' : !expectedMime(asset.type, type) ? 'MIME errato' : asset.marker && body.indexOf(asset.marker) === -1 ? 'contenuto/versione non attesi' : 'OK'
++          };
++        });
++      }).catch(function (error) {
++        return { path: asset.path, valid: false, status: 0, type: '', finalUrl: url.toString(), detail: String(error && error.message || error) };
++      });
++    }
++
++    function runDiagnostics() {
++      var lines = ['Base: ' + document.baseURI, 'Build attesa: 3.4.3.3'];
++      if (lastError) lines.push('Ultimo errore JS: ' + lastError);
++      setDiagnostics(lines.concat(['Verifica asset…']));
++      return Promise.all(requiredAssets.map(inspectAsset)).then(function (results) {
++        results.forEach(function (item) {
++          lines.push((item.valid ? 'OK   ' : 'FAIL ') + item.path + ' — ' + item.status + ' — ' + item.type + ' — ' + item.detail);
++        });
++        if (navigator.serviceWorker) {
++          lines.push('Controller SW: ' + (navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : 'nessuno'));
++        }
++        setDiagnostics(lines);
++        return { valid: results.every(function (item) { return item.valid; }), results: results, lines: lines };
++      });
++    }
+ 
+     function loadingFinished() {
+       return !loading || loading.hidden === true;
+@@ -1233,12 +1330,14 @@
+     function complete() {
+       if (recovering) return;
+       completed = true;
++      if (watchdog) window.clearTimeout(watchdog);
+       if (recovery) recovery.hidden = true;
+     }
+ 
+     function recover(message) {
+       if (completed || loadingFinished()) return complete();
+       recovering = true;
++      if (watchdog) window.clearTimeout(watchdog);
+       loading.hidden = true;
+       var auth = document.getElementById('auth-view');
+       var shell = document.getElementById('app-shell');
+@@ -1249,6 +1348,7 @@
+       if (recovery) recovery.hidden = false;
+       var copy = document.getElementById('bootstrap-recovery-message');
+       if (copy && message) copy.textContent = message;
++      runDiagnostics();
+     }
+ 
+     window.__chronoFlowBootstrapComplete = complete;
+@@ -1261,20 +1361,31 @@
+     }
+ 
+     window.addEventListener('error', function (event) {
++      lastError = event.message || (event.error && event.error.message) || 'Errore JavaScript non specificato';
+       if (!loadingFinished()) window.setTimeout(function () {
+         recover('Un file dell’app non è stato caricato correttamente. Puoi aggiornare la copia locale e riprovare.');
+       }, 1200);
+     });
+-    window.addEventListener('unhandledrejection', function () {
++    window.addEventListener('unhandledrejection', function (event) {
++      lastError = String(event.reason && event.reason.message || event.reason || 'Promise rifiutata');
+       if (!loadingFinished()) window.setTimeout(function () {
+         recover('L’avvio si è interrotto. Puoi aggiornare la copia locale e riprovare.');
+       }, 1200);
+     });
+ 
+     retry.addEventListener('click', function () {
+-      var url = new URL(window.location.href);
+-      url.searchParams.set('bootstrap', String(Date.now()));
+-      window.location.replace(url.toString());
++      retry.disabled = true;
++      runDiagnostics().then(function (report) {
++        retry.disabled = false;
++        if (!report.valid) {
++          var panel = document.getElementById('bootstrap-diagnostics-panel');
++          if (panel) panel.open = true;
++          return;
++        }
++        var url = new URL('./index.html', document.baseURI);
++        url.searchParams.set('bootstrap', String(Date.now()));
++        window.location.replace(url.toString());
++      });
+     });
+     reset.addEventListener('click', function () {
+       var unregister = Promise.resolve();
+@@ -1283,6 +1394,7 @@
+           return Promise.all(items.map(function (item) { return item.unregister(); }));
+         });
+       }
++      reset.disabled = true;
+       unregister.then(function () {
+         if (!window.caches || !caches.keys) return null;
+         return caches.keys().then(function (keys) {
+@@ -1290,22 +1402,32 @@
+             .map(function (key) { return caches.delete(key); }));
+         });
+       }).then(function () {
++        return runDiagnostics();
++      }).then(function (report) {
++        reset.disabled = false;
++        if (!report.valid) {
++          var panel = document.getElementById('bootstrap-diagnostics-panel');
++          if (panel) panel.open = true;
++          return;
++        }
+         window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
+-      }, function () {
+-        window.location.replace('./index.html?bootstrap-recovery=' + Date.now());
++      }, function (error) {
++        reset.disabled = false;
++        lastError = 'Pulizia worker/cache non riuscita: ' + String(error && error.message || error);
++        runDiagnostics();
+       });
+     });
+ 
+     if (navigator.serviceWorker) {
+-      navigator.serviceWorker.register('./sw.v3.4.3.2.js', { updateViaCache: 'none' }).catch(function () {});
++      navigator.serviceWorker.register('./sw.v3.4.3.3.js', { updateViaCache: 'none' }).catch(function (error) { lastError = 'Registrazione SW: ' + String(error && error.message || error); });
+     }
+ 
+-    window.setTimeout(function () {
++    watchdog = window.setTimeout(function () {
+       recover('L’avvio ha superato il tempo massimo. Aggiorna la copia dell’app oppure riprova.');
+     }, 12000);
+   }());
+   </script>
+-  <script type="module" src="src/app.v3.4.3.2.mjs"></script>
++  <script type="module" src="src/app.v3.4.3.3.mjs"></script>
+   <script nomodule>
+     window.__chronoFlowBootstrapRecover && window.__chronoFlowBootstrapRecover('Questo browser non supporta i moduli JavaScript richiesti. Aggiorna il browser o usa una versione recente di Edge, Chrome, Safari o Firefox.');
+   </script>
+--- a/styles.css
++++ b/styles.css
+@@ -1200,3 +1200,16 @@
+ .account-notification-status { margin: 8px 0; color: var(--muted); font-size: .84rem; line-height: 1.35; }
+ .bootstrap-recovery { z-index: 1000; background: var(--surface, #f3f7f8); }
+ .bootstrap-recovery .auth-card { max-width: 540px; }
++.bootstrap-recovery details { margin: 16px 0; }
++.bootstrap-recovery summary { min-height: 44px; color: var(--accent); font-weight: 780; cursor: pointer; }
++.bootstrap-diagnostics {
++  max-height: 260px;
++  overflow: auto;
++  padding: 12px;
++  color: #d8f3ee;
++  background: #102a43;
++  border-radius: 10px;
++  font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
++  white-space: pre-wrap;
++  overflow-wrap: anywhere;
++}
+--- a/bootstrap-recovery.html
++++ b/bootstrap-recovery.html
+@@ -1,27 +1,4 @@
+ <!doctype html>
+-<html lang="it">
+-<head>
+-  <meta charset="utf-8">
+-  <meta name="viewport" content="width=device-width, initial-scale=1">
+-  <meta http-equiv="Cache-Control" content="no-store">
+-  <title>Chrono Flow · Ripristino</title>
+-  <style>
+-    body{min-width:320px;margin:0;font:16px/1.5 system-ui,sans-serif;color:#102a43;background:#f3f7f8}
+-    main{display:grid;min-height:100vh;place-items:center;padding:20px}.card{max-width:560px;padding:28px;background:#fff;border:1px solid #ccd8df;border-radius:18px;box-shadow:0 14px 34px #102a4318}button{min-height:46px;padding:10px 16px;color:#fff;background:#126b62;border:0;border-radius:12px;font-weight:750}#status{margin-top:16px}
+-  </style>
+-</head>
+-<body>
+-<main><section class="card" aria-labelledby="title"><h1 id="title">Ripristina Chrono Flow</h1><p>Questa pagina non usa moduli JavaScript. Rimuove esclusivamente la cache applicativa e il service worker, senza cancellare giornate o preferenze da localStorage.</p><button id="recover" type="button">Ripristina e riapri l’app</button><p id="status" role="status"></p></section></main>
+-<script>
+-(function(){
+-  var button=document.getElementById('recover');var status=document.getElementById('status');
+-  button.addEventListener('click',function(){
+-    button.disabled=true;status.textContent='Ripristino in corso…';
+-    var task=Promise.resolve();
+-    if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){task=navigator.serviceWorker.getRegistrations().then(function(items){return Promise.all(items.map(function(item){return item.unregister();}));});}
+-    task.then(function(){if(!window.caches||!caches.keys)return null;return caches.keys().then(function(keys){return Promise.all(keys.filter(function(key){return key.indexOf('chrono-flow-')===0;}).map(function(key){return caches.delete(key);}));});}).then(function(){location.replace('./index.html?bootstrap-recovery='+Date.now());},function(){location.replace('./index.html?bootstrap-recovery='+Date.now());});
+-  });
+-}());
+-</script>
+-</body>
+-</html>
++<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Cache-Control" content="no-store"><title>Chrono Flow · Ripristino</title><style>body{min-width:320px;margin:0;font:16px/1.5 system-ui,sans-serif;color:#102a43;background:#f3f7f8}main{display:grid;min-height:100vh;place-items:center;padding:20px}.card{width:min(680px,100%);padding:28px;background:#fff;border:1px solid #ccd8df;border-radius:18px;box-shadow:0 14px 34px #102a4318}button{min-height:46px;padding:10px 16px;color:#fff;background:#126b62;border:0;border-radius:12px;font-weight:750}pre{max-height:360px;overflow:auto;padding:12px;color:#d8f3ee;background:#102a43;border-radius:10px;font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}#status{margin-top:16px}</style></head>
++<body><main><section class="card" aria-labelledby="title"><h1 id="title">Ripristina Chrono Flow</h1><p>Rimuove service worker e cache Chrono Flow senza cancellare giornate o preferenze da localStorage. Il redirect avviene solo se gli asset 3.4.3.3 risultano realmente pubblicati.</p><button id="recover" type="button">Verifica, ripristina e riapri</button><p id="status" role="status"></p><pre id="diagnostics">In attesa…</pre></section></main>
++<script>(function(){'use strict';var button=document.getElementById('recover'),status=document.getElementById('status'),output=document.getElementById('diagnostics');var assets=[['./index.html','text/html','data-build="3.4.3.3"'],['./styles.css?v=3.4.3.3','text/css',''],['./src/app.v3.4.3.3.mjs','javascript','./app.js?v=3.4.3.3'],['./src/app.js?v=3.4.3.3','javascript','async function initialize()'],['./src/config.js?v=3.4.3.3','javascript','SUPABASE_URL'],['./src/supabase-client.v3.0.3.mjs?v=3.4.3.3','javascript','./config.js'],['./sw.v3.4.3.3.js','javascript','chrono-flow-v3.4.3.3']];function mime(expected,actual){return expected==='javascript'?/javascript|ecmascript/i.test(actual):actual.toLowerCase().indexOf(expected)!==-1;}function verify(){return Promise.all(assets.map(function(asset){var url=new URL(asset[0],document.baseURI);url.searchParams.set('recovery-check',Date.now());return fetch(url,{cache:'no-store',credentials:'same-origin'}).then(function(response){return response.text().then(function(body){var type=response.headers.get('content-type')||'(MIME assente)',ok=response.ok&&mime(asset[1],type)&&(!asset[2]||body.indexOf(asset[2])!==-1);return{path:asset[0],ok:ok,status:response.status,type:type,detail:!response.ok?'HTTP non valido':!mime(asset[1],type)?'MIME errato':asset[2]&&body.indexOf(asset[2])===-1?'versione/contenuto non attesi':'OK'};});}).catch(function(error){return{path:asset[0],ok:false,status:0,type:'',detail:String(error&&error.message||error)};});})).then(function(rows){output.textContent='Base: '+document.baseURI+'\n'+rows.map(function(row){return(row.ok?'OK   ':'FAIL ')+row.path+' — '+row.status+' — '+row.type+' — '+row.detail;}).join('\n');return rows.every(function(row){return row.ok;});});}button.addEventListener('click',function(){button.disabled=true;status.textContent='Rimozione worker/cache e verifica asset…';var task=Promise.resolve();if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){task=navigator.serviceWorker.getRegistrations().then(function(items){return Promise.allSettled(items.map(function(item){return item.unregister();}));});}task.then(function(){if(!window.caches||!caches.keys)return null;return caches.keys().then(function(keys){return Promise.allSettled(keys.filter(function(key){return key.indexOf('chrono-flow-')===0;}).map(function(key){return caches.delete(key);}));});}).then(verify).then(function(ok){button.disabled=false;if(!ok){status.textContent='Ripristino locale completato, ma il deploy contiene asset mancanti, MIME errati o una versione precedente. Correggi i FAIL indicati sotto.';return;}status.textContent='Asset validi. Riapertura…';location.replace('./index.html?bootstrap-recovery='+Date.now());},function(error){button.disabled=false;status.textContent='Ripristino non completato: '+String(error&&error.message||error);verify();});});verify();}());</script></body></html>
+--- a/sw.js
++++ b/sw.js
+@@ -1 +1 @@
+-importScripts('./sw.v3.4.3.2.js');
++importScripts('./sw.v3.4.3.3.js');
+--- /dev/null
++++ b/sw.v3.4.3.3.js
+@@ -0,0 +1,114 @@
++const CACHE = 'chrono-flow-v3.4.3.3-auth-path-fix';
++const APP_SHELL = [
++  './',
++  './index.html',
++  './bootstrap-recovery.html',
++  './styles.css?v=3.4.3.3',
++  './manifest.webmanifest',
++  './icons/icon.svg',
++  './icons/icon-192.png',
++  './icons/icon-512.png',
++  './src/app.v3.4.3.3.mjs',
++  './src/app.js?v=3.4.3.3',
++  './src/config.js?v=3.4.3.3',
++  './src/supabase-client.v3.0.3.mjs',
++  './src/calculations.mjs',
++  './src/home-display.mjs',
++  './src/live-clock.mjs',
++  './src/migration.mjs',
++  './src/pwa-install.mjs',
++  './src/smart-auto-exit.mjs',
++  './src/project-allocation-policy.mjs',
++  './src/allocation-dialog-policy.mjs',
++  './src/day-source-of-truth.mjs',
++  './src/notification-center.v3.4.3.2.mjs',
++  './src/calendar-date.mjs',
++  './src/calendar-record.v3.0.5.mjs',
++  './src/calendar-privacy.v3.0.5.mjs',
++  './src/calendar-sharing.v3.0.5.mjs',
++  './src/calendar-sharing-view.v3.0.5.mjs',
++  './src/calendar-invitation-inbox.mjs',
++  './src/stale-shell-recovery.v3.2.1.mjs'
++];
++
++const CORE_SHELL = [
++  './index.html',
++  './styles.css?v=3.4.3.3',
++  './src/app.v3.4.3.3.mjs',
++  './src/app.js?v=3.4.3.3',
++  './src/supabase-client.v3.0.3.mjs'
++];
++
++self.addEventListener('install', (event) => {
++  self.skipWaiting();
++  event.waitUntil((async () => {
++    const cache = await caches.open(CACHE);
++    await cache.addAll(CORE_SHELL);
++    const optional = APP_SHELL.filter((asset) => !CORE_SHELL.includes(asset));
++    await Promise.allSettled(optional.map((asset) => cache.add(asset)));
++  })());
++});
++
++self.addEventListener('activate', (event) => {
++  event.waitUntil((async () => {
++    const keys = await caches.keys();
++    await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
++    if ('navigationPreload' in self.registration) await self.registration.navigationPreload.disable();
++    await self.clients.claim();
++  })());
++});
++
++async function networkFirst(request) {
++  const cache = await caches.open(CACHE);
++  try {
++    const response = await fetch(new Request(request, { cache: 'reload' }));
++    if (response.ok) await cache.put(request, response.clone());
++    return response;
++  } catch (error) {
++    const cached = await cache.match(request);
++    if (cached) return cached;
++    throw error;
++  }
++}
++
++async function navigationResponse(event) {
++  try {
++    const preloaded = await event.preloadResponse;
++    if (preloaded) return preloaded;
++  } catch (error) {
++    console.warn('[Chrono Flow] navigation preload unavailable', error);
++  }
++  return networkFirst(event.request);
++}
++
++self.addEventListener('fetch', (event) => {
++  if (event.request.method !== 'GET') return;
++  const url = new URL(event.request.url);
++  const local = url.origin === self.location.origin;
++  const codeOrStyle = local && /\.(?:css|m?js)$/.test(url.pathname);
++  if (event.request.mode === 'navigate') {
++    event.respondWith(navigationResponse(event));
++    return;
++  }
++  if (codeOrStyle) {
++    event.respondWith(networkFirst(event.request));
++    return;
++  }
++  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
++});
++
++
++self.addEventListener('notificationclick', (event) => {
++  event.notification.close();
++  const target = event.notification.data?.url || './';
++  event.waitUntil((async () => {
++    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
++    const existing = windows.find((client) => 'focus' in client);
++    if (existing) {
++      await existing.focus();
++      if ('navigate' in existing) await existing.navigate(target);
++      return;
++    }
++    if (self.clients.openWindow) await self.clients.openWindow(target);
++  })());
++});
+--- a/src/app.js
++++ b/src/app.js
+@@ -4507,23 +4507,8 @@
+   loadLocalCache();
+   loadProjectCache();
+   updateNotificationBadge();
+-  try {
+-    await fetchProfile();
+-    await Promise.all([
+-      refreshTodayFromCloud({ render: false }),
+-      fetchMonth(state.calendarMonth),
+-      fetchChildSicknessUsage(),
+-      fetchSundayHolidayRecoveryUsage(),
+-      projectsEnabled() ? fetchProjectData({
+-        start: `${state.calendarMonth.getFullYear()}-01-01`,
+-        end: `${state.calendarMonth.getFullYear()}-12-31`
+-      }) : Promise.resolve()
+-    ]);
+-  } catch (error) {
+-    if (!state.days.size) {
+-      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
+-    }
+-  }
++  // A restored session reaches Home from local cache before remote queries.
++  // Profile/day synchronization must never hold the bootstrap UI hostage.
+   $("#loading-view").hidden = true;
+   $("#auth-view").hidden = true;
+   $("#configuration-view").hidden = true;
+@@ -4538,6 +4523,28 @@
+   syncHomeClock();
+   updateSyncStatus();
+   handleNotificationDeepLink();
++  window.__chronoFlowBootstrapComplete?.();
++  try {
++    await withTimeout((async () => {
++      await fetchProfile();
++      await Promise.all([
++        refreshTodayFromCloud({ render: false }),
++        fetchMonth(state.calendarMonth),
++        fetchChildSicknessUsage(),
++        fetchSundayHolidayRecoveryUsage(),
++        projectsEnabled() ? fetchProjectData({
++          start: `${state.calendarMonth.getFullYear()}-01-01`,
++          end: `${state.calendarMonth.getFullYear()}-12-31`
++        }) : Promise.resolve()
++      ]);
++    })(), 10000, "Caricamento dati iniziali");
++    renderCurrentViews();
++    renderAccount();
++  } catch (error) {
++    if (!state.days.size) {
++      showToast(`Non riesco a caricare i dati: ${friendlyError(error)}`);
++    }
++  }
+   flushQueue();
+   flushProjectQueue();
+   offerLegacyMigration();
+@@ -4577,6 +4584,7 @@
+   $("#app-shell").hidden = true;
+   $("#configuration-view").hidden = true;
+   $("#auth-view").hidden = false;
++  window.__chronoFlowBootstrapComplete?.();
+   $("#email").focus();
+ }
+ 
+@@ -4606,31 +4614,51 @@
+   if (!form.reportValidity()) return;
+   const email = $("#email").value.trim();
+   const password = $("#password").value;
+-  $("#auth-submit").disabled = true;
+-  $("#auth-submit").textContent = state.authMode === "register" ? "Creazione account…" : "Accesso…";
+-
+-  let result;
+-  if (state.authMode === "register") {
+-    result = await state.supabase.auth.signUp({
+-      email,
+-      password,
+-      options: { data: { display_name: $("#display-name").value.trim() } }
+-    });
+-  } else {
+-    result = await state.supabase.auth.signInWithPassword({ email, password });
++  if (!state.supabase?.auth) {
++    errorBox.textContent = "Servizio di accesso non inizializzato. Usa Ripristina oppure ricarica l’app.";
++    errorBox.hidden = false;
++    errorBox.focus();
++    return;
+   }
+-
+-  $("#auth-submit").disabled = false;
+-  switchAuthMode(state.authMode);
+-  if (result.error) {
+-    errorBox.textContent = friendlyError(result.error);
++  if (!navigator.onLine) {
++    errorBox.textContent = "Connessione assente. Ricollegati a Internet e riprova.";
+     errorBox.hidden = false;
+     errorBox.focus();
+     return;
+   }
+-  if (state.authMode === "register" && !result.data.session) {
+-    showToast("Account creato. Apri l’email di conferma prima di accedere.");
+-    switchAuthMode("login");
++
++  const mode = state.authMode;
++  $("#auth-submit").disabled = true;
++  $("#auth-submit").textContent = mode === "register" ? "Creazione account…" : "Accesso…";
++  try {
++    const result = mode === "register"
++      ? await state.supabase.auth.signUp({
++        email,
++        password,
++        options: { data: { display_name: $("#display-name").value.trim() } }
++      })
++      : await state.supabase.auth.signInWithPassword({ email, password });
++
++    if (result.error) {
++      errorBox.textContent = friendlyError(result.error);
++      errorBox.hidden = false;
++      errorBox.focus();
++      return;
++    }
++    if (mode === "register" && !result.data.session) {
++      showToast("Account creato. Apri l’email di conferma prima di accedere.");
++      switchAuthMode("login");
++    }
++  } catch (error) {
++    errorBox.textContent = /failed to fetch|network|load failed|timeout/i.test(String(error?.message || error))
++      ? "Il servizio di accesso non risponde. La rete del dispositivo è disponibile, ma la richiesta a Supabase non è riuscita. Riprova."
++      : friendlyError(error);
++    errorBox.hidden = false;
++    errorBox.focus();
++  } finally {
++    $("#password").value = "";
++    $("#auth-submit").disabled = false;
++    $("#auth-submit").textContent = state.authMode === "register" ? "Crea il mio account" : "Accedi";
+   }
+ }
+ 
+@@ -4643,7 +4671,7 @@
+     window.location.reload();
+   });
+   navigator.serviceWorker
+-    .register("./sw.v3.4.3.2.js", { updateViaCache: "none" })
++    .register("./sw.v3.4.3.3.js", { updateViaCache: "none" })
+     .then((registration) => registration.update())
+     .catch(() => {});
+ }
+@@ -4654,9 +4682,13 @@
+   if (!configured || !supabase) {
+     $("#loading-view").hidden = true;
+     $("#configuration-view").hidden = false;
++    window.__chronoFlowBootstrapComplete?.();
+     return;
+   }
+   state.supabase = supabase;
++  window.__chronoFlowAuthReady = true;
++  $("#auth-submit").disabled = false;
++  switchAuthMode(state.authMode);
+   state.supabase.auth.onAuthStateChange((event, session) => {
+     if (event === "INITIAL_SESSION") return;
+     if (event === "SIGNED_OUT") {
+--- /dev/null
++++ b/src/app.v3.4.3.3.mjs
+@@ -0,0 +1,3 @@
++// Immutable production entry for Chrono Flow 3.4.3.3.
++// Keeps the proven 3.4.2 entry pattern.
++import './app.js?v=3.4.3.3';
+--- a/src/supabase-client.v3.0.3.mjs
++++ b/src/supabase-client.v3.0.3.mjs
+@@ -1,5 +1,7 @@
+ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+-import * as config from '../config.js';
++// config.js lives beside this module in the deployed GitHub Pages /src/ folder.
++// Keeping this path relative preserves the /chronoflow/ project subpath.
++import * as config from './config.js';
+ 
+ /**
+  * Contratto Chrono Flow 2.9.4:
