@@ -688,6 +688,11 @@
             <div id="ticket-settings-panel" class="settings-disclosure-body">
             <p class="supporting">Scegli dove matura automaticamente il buono pasto. La singola giornata può essere corretta senza esporre dettagli tecnici nel Riepilogo principale.</p>
             <p class="policy-note"><strong>Esclusioni automatiche:</strong> assenze, festività, recuperi e sabato lavorativo. Le correzioni restano conservate nel dettaglio storico dei Buoni pasto.</p>
+            <div class="field settings-primary-field">
+              <label for="meal-voucher-month-offset">Mese di riferimento per l’accredito</label>
+              <input id="meal-voucher-month-offset" type="number" min="0" max="12" step="1" inputmode="numeric" required aria-describedby="meal-voucher-month-offset-hint">
+              <p id="meal-voucher-month-offset-hint" class="field-hint">Indica quanti mesi prima usare nel Riepilogo: <strong>0</strong> = mese stesso, <strong>1</strong> = mese precedente, <strong>2</strong> = due mesi prima. Puoi scegliere fino a 12 mesi.</p>
+            </div>
             <label class="check-row"><input id="ticket-office" type="checkbox"> <span>Spetta in ufficio</span></label>
             <label class="check-row"><input id="ticket-smart" type="checkbox"> <span>Spetta in smart working</span></label>
             <label class="check-row"><input id="ticket-travel" type="checkbox"> <span>Spetta in trasferta</span></label>
@@ -1137,7 +1142,7 @@
         </div>
         <button id="close-allocation-dialog" class="icon-button ghost" type="button" aria-label="Chiudi senza salvare"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
-      <p id="allocation-dialog-description" class="supporting">Seleziona una o più commesse. Senza ore manuali, l’orario lavorato viene diviso automaticamente in parti uguali.</p>
+      <p id="allocation-dialog-description" class="supporting">Seleziona una o più commesse. Puoi dividere automaticamente l’orario lavorato oppure inserire ore e minuti.</p>
       <input id="allocation-id" type="hidden">
       <input id="allocation-date" type="hidden">
       <div class="field">
@@ -1153,7 +1158,7 @@
       <fieldset class="allocation-method-fieldset">
         <legend>Ripartizione</legend>
         <label class="allocation-method-option"><input type="radio" name="allocation-method" value="automatic" checked> <span><strong>Percentuali automatiche</strong><small>1 commessa = 100%; 2 = 50% + 50%; con più commesse la giornata viene divisa in parti uguali.</small></span></label>
-        <label class="allocation-method-option"><input type="radio" name="allocation-method" value="hours"> <span><strong>Ore manuali</strong><small>Indica le ore per ciascuna commessa.</small></span></label>
+        <label class="allocation-method-option"><input type="radio" name="allocation-method" value="hours"> <span><strong>Ore e minuti manuali</strong><small>Indica ore e minuti per ciascuna commessa, senza conversioni decimali.</small></span></label>
       </fieldset>
       <p id="allocation-worked-summary" class="allocation-worked-summary" role="status"></p>
       <div id="allocation-hours-list" class="allocation-hours-list"></div>

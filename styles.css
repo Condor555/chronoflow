@@ -891,6 +891,10 @@ dialog::backdrop { background: rgba(10, 23, 38, .58); }
 .allocation-hours-input { display: grid; grid-template-columns: minmax(72px, 1fr) auto; align-items: center; gap: 7px; }
 .allocation-hours-input input { min-width: 0; }
 .allocation-hours-input span { color: var(--muted); font-weight: 700; }
+.allocation-duration-inputs { display: grid; grid-template-columns: repeat(2, minmax(92px, 1fr)); gap: 8px; min-width: 0; }
+.allocation-duration-field { display: grid; grid-template-columns: minmax(54px, 1fr) auto; align-items: center; gap: 6px; min-width: 0; }
+.allocation-duration-field input { min-width: 0; }
+.allocation-duration-field span { color: var(--muted); font-weight: 700; }
 .recent-projects { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: -6px 0 18px; }
 .recent-projects-label { width: 100%; color: var(--muted); font-size: .78rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
 .project-chip {

@@ -50,6 +50,8 @@ import {
 import {
   buildAllocationDurations,
   equalPercentages,
+  hoursToMinutes,
+  minutesToManualDuration,
   minutesToHoursInput,
   splitEvenMinutes
 } from "./project-allocation-policy.mjs";
@@ -146,6 +148,7 @@ const DEFAULT_PROFILE = {
       smart: false,
       travel: false
     },
+    meal_voucher_month_offset: 2,
     projects_enabled: false,
     default_project_id: null,
     contract_settings: {
@@ -173,6 +176,8 @@ const state = {
   editingAllocationId: null,
   allocationSelectedProjects: new Set(),
   allocationManualHours: new Map(),
+  liveAllocationSaveTimer: null,
+  liveAllocationSaveDate: null,
   todayRefreshPromise: null,
   authMode: "login",
   calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -317,6 +322,7 @@ function normalizeFamilySettings(value) {
       smart: input.overtime_settings?.smart === true,
       travel: input.overtime_settings?.travel === true
     },
+    meal_voucher_month_offset: clampInt(input.meal_voucher_month_offset, 0, 12, 2),
     automatic_break_time: normalizeClockTime(input.automatic_break_time),
     projects_enabled: input.projects_enabled === true,
     default_project_id: typeof input.default_project_id === "string" ? input.default_project_id : null,
@@ -489,6 +495,54 @@ async function recalculateAutomaticAllocationsForDay(date) {
   });
   await replaceDayAllocations(date, next);
   return next;
+}
+
+function scheduleLiveAutomaticAllocationSave(date) {
+  state.liveAllocationSaveDate = date;
+  window.clearTimeout(state.liveAllocationSaveTimer);
+  state.liveAllocationSaveTimer = window.setTimeout(async () => {
+    const saveDate = state.liveAllocationSaveDate;
+    state.liveAllocationSaveTimer = null;
+    state.liveAllocationSaveDate = null;
+    if (!state.user || !saveDate) return;
+    const payloads = allocationsForDate(saveDate).filter((item) => item.allocation_method === "automatic");
+    if (!payloads.length) return;
+    if (!navigator.onLine) {
+      payloads.forEach((payload) => queueProjectOperation({ entity: "allocation", op: "upsert", id: payload.id, payload }));
+      return;
+    }
+    try {
+      const result = await state.supabase.from("work_allocations").upsert(payloads, { onConflict: "id" });
+      if (result.error) throw result.error;
+      updateSyncStatus();
+    } catch (error) {
+      payloads.forEach((payload) => queueProjectOperation({ entity: "allocation", op: "upsert", id: payload.id, payload }));
+      console.warn("[Chrono Flow] aggiornamento live commesse accodato", error);
+    }
+  }, 1200);
+}
+
+function updateLiveAutomaticAllocations(date, workedMinutes) {
+  const allocations = allocationsForDate(date);
+  const automatic = allocations.filter((item) => item.allocation_method === "automatic");
+  const roundedWorkedMinutes = Math.max(0, Math.floor(Number(workedMinutes) || 0));
+  if (!automatic.length || roundedWorkedMinutes < automatic.length) return false;
+  const durations = splitEvenMinutes(roundedWorkedMinutes, automatic.length);
+  let changed = false;
+  const next = allocations.map((item) => {
+    if (item.allocation_method !== "automatic") return item;
+    const index = automatic.findIndex((candidate) => candidate.id === item.id);
+    const duration = durations[index];
+    if (item.duration_minutes === duration) return item;
+    changed = true;
+    return { ...item, duration_minutes: duration, updated_at: new Date().toISOString() };
+  });
+  if (!changed) return false;
+  state.allocations.set(date, next);
+  persistProjectCache();
+  renderTodayProjects();
+  scheduleLiveAutomaticAllocationSave(date);
+  return true;
 }
 
 function recentProjectIds(limit = 4) {
@@ -728,6 +782,17 @@ function automaticBreakTime() {
   return normalizeFamilySettings(state.profile.family_settings).automatic_break_time;
 }
 
+function mealVoucherMonthOffset() {
+  return normalizeFamilySettings(state.profile.family_settings).meal_voucher_month_offset;
+}
+
+function mealVoucherOffsetLabel(value = mealVoucherMonthOffset()) {
+  const offset = clampInt(value, 0, 12, 2);
+  if (offset === 0) return "stesso mese";
+  if (offset === 1) return "mese precedente";
+  return `${offset} mesi prima`;
+}
+
 function calculateTrackedDay(day, now = new Date()) {
   const effectiveType = day.actual_type || day.planned_type || "office";
   return calculateDayWithPolicies(
@@ -773,6 +838,7 @@ async function closeSmartDayWhenDue(day, now = new Date()) {
   state.autoExitSaving = true;
   try {
     await saveDay(reconciled.day, { silent: true, skipAutoExitReconcile: true });
+    if (projectsEnabled()) await recalculateAutomaticAllocationsForDay(reconciled.day.work_date);
     showToast(`Giornata Smart conclusa automaticamente alle ${formatAutomaticExitTime(reconciled.autoExitAt)}.`);
     return true;
   } finally {
@@ -1973,6 +2039,7 @@ function renderTodayTick() {
   const result = calculateTrackedDay(day, now);
   const forecast = forecastExit(day.events, state.profile.target_minutes, breakForType(state.profile, effectiveType), now);
   updateTodayLiveDisplay(day, effectiveType, result, forecast);
+  if (projectsEnabled()) updateLiveAutomaticAllocations(date, result.ordinaryWorkedMinutes);
 }
 
 function syncHomeClock() {
@@ -2016,6 +2083,7 @@ function renderToday() {
   $("#today-ticket").value = day.ticket_override === true ? "yes" : day.ticket_override === false ? "no" : "auto";
   $("#today-notes").value = day.notes || "";
   toggleAbsenceFields("today");
+  if (projectsEnabled()) updateLiveAutomaticAllocations(date, result.ordinaryWorkedMinutes);
   renderTodayProjects();
 }
 
@@ -2141,7 +2209,7 @@ function renderAllocationHoursEditor() {
     ? selectedIds.length
       ? `${minutesToDuration(workedMinutes)} lavorate · ripartizione automatica ${percentages.map((value) => `${String(value).replace(".", ",")}%`).join(" + ")}`
       : "Seleziona almeno una commessa."
-    : `${minutesToDuration(workedMinutes)} lavorate · inserisci le ore per ogni commessa.`;
+    : `${minutesToDuration(workedMinutes)} lavorate · inserisci ore e minuti per ogni commessa.`;
   root.replaceChildren(...selectedIds.map((id, index) => {
     const project = state.projects.get(id);
     const row = document.createElement("div");
@@ -2158,20 +2226,47 @@ function renderAllocationHoursEditor() {
       row.append(label, copy);
     } else {
       const inputShell = document.createElement("div");
-      inputShell.className = "allocation-hours-input";
-      const input = document.createElement("input");
-      input.id = `allocation-hours-${id}`;
-      input.type = "number";
-      input.min = "0.01";
-      input.max = "24";
-      input.step = "0.01";
-      input.inputMode = "decimal";
-      input.required = true;
-      input.value = state.allocationManualHours.get(id) || "";
-      input.addEventListener("input", () => state.allocationManualHours.set(id, input.value));
-      const unit = document.createElement("span");
-      unit.textContent = "ore";
-      inputShell.append(input, unit);
+      inputShell.className = "allocation-duration-inputs";
+      const current = state.allocationManualHours.get(id) || { hours: 0, minutes: 0 };
+      const updateDuration = (hoursInput, minutesInput) => {
+        state.allocationManualHours.set(id, {
+          hours: Number(hoursInput.value || 0),
+          minutes: Number(minutesInput.value || 0)
+        });
+      };
+      const hoursField = document.createElement("div");
+      hoursField.className = "allocation-duration-field";
+      const hoursInput = document.createElement("input");
+      hoursInput.id = `allocation-hours-${id}`;
+      hoursInput.type = "number";
+      hoursInput.min = "0";
+      hoursInput.max = "24";
+      hoursInput.step = "1";
+      hoursInput.inputMode = "numeric";
+      hoursInput.required = true;
+      hoursInput.value = String(current.hours ?? 0);
+      hoursInput.setAttribute("aria-label", `Ore per ${projectLabel(project)}`);
+      const hoursUnit = document.createElement("span");
+      hoursUnit.textContent = "ore";
+      hoursField.append(hoursInput, hoursUnit);
+      const minutesField = document.createElement("div");
+      minutesField.className = "allocation-duration-field";
+      const minutesInput = document.createElement("input");
+      minutesInput.id = `allocation-minutes-${id}`;
+      minutesInput.type = "number";
+      minutesInput.min = "0";
+      minutesInput.max = "59";
+      minutesInput.step = "1";
+      minutesInput.inputMode = "numeric";
+      minutesInput.required = true;
+      minutesInput.value = String(current.minutes ?? 0);
+      minutesInput.setAttribute("aria-label", `Minuti per ${projectLabel(project)}`);
+      const minutesUnit = document.createElement("span");
+      minutesUnit.textContent = "min";
+      minutesField.append(minutesInput, minutesUnit);
+      hoursInput.addEventListener("input", () => updateDuration(hoursInput, minutesInput));
+      minutesInput.addEventListener("input", () => updateDuration(hoursInput, minutesInput));
+      inputShell.append(hoursField, minutesField);
       row.append(label, inputShell);
     }
     return row;
@@ -2253,11 +2348,11 @@ function openAllocationDialog(date, allocationId = null) {
   resetAllocationDialogState();
   state.editingAllocationId = seed.editingAllocationId;
   state.allocationSelectedProjects = new Set(seed.selectedProjectIds);
-  state.allocationManualHours = new Map(seed.manualHours);
+  state.allocationManualHours = new Map(seed.manualHours.map(([id, value]) => [id, minutesToManualDuration(hoursToMinutes(value))]));
   $("#allocation-id").value = seed.editingAllocationId || "";
   $("#allocation-date").value = date;
   $("#allocation-dialog-title").textContent = seed.title;
-  $("#allocation-dialog-description").textContent = `${new Intl.DateTimeFormat("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${date}T12:00:00`))}. Se non indichi ore, Chrono Flow divide automaticamente l’orario lavorato.`;
+  $("#allocation-dialog-description").textContent = `${new Intl.DateTimeFormat("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${date}T12:00:00`))}. In modalità automatica Chrono Flow divide l’orario lavorato; in modalità manuale puoi inserire ore e minuti.`;
   $("#allocation-project-search").value = "";
   const methodControl = $(`input[name="allocation-method"][value="${seed.method}"]`);
   if (methodControl) methodControl.checked = true;
@@ -2871,7 +2966,8 @@ function summaryRowsForYear(year) {
     competenceDays: combined,
     profile: state.profile,
     localHoliday,
-    targetMinutes: state.profile.target_minutes
+    targetMinutes: state.profile.target_minutes,
+    mealVoucherMonthOffset: mealVoucherMonthOffset()
   }));
 }
 
@@ -3943,7 +4039,8 @@ function updateSettingsSummaries() {
   const ticketLabels = [
     ["#ticket-office", "Ufficio"], ["#ticket-smart", "Smart"], ["#ticket-travel", "Trasferta"]
   ].filter(([selector]) => $(selector)?.checked).map(([, label]) => label);
-  setSettingsSummary("ticket-settings-summary", ticketLabels.length ? `Attivi: ${ticketLabels.join(", ")}` : "Nessun buono automatico");
+  const ticketReference = mealVoucherOffsetLabel($("#meal-voucher-month-offset")?.value);
+  setSettingsSummary("ticket-settings-summary", `${ticketLabels.length ? `Attivi: ${ticketLabels.join(", ")}` : "Nessun buono automatico"} · riferimento ${ticketReference}`);
   const notificationLabels = [];
   if ($("#exit-notification-enabled")?.checked) notificationLabels.push(`Uscita · ${$("#exit-notification-lead")?.selectedOptions?.[0]?.textContent || "orario previsto"}`);
   if ($("#calendar-invitation-notification-enabled")?.checked) notificationLabels.push("Inviti calendario");
@@ -4195,6 +4292,7 @@ function renderSettings() {
   $("#ticket-office").checked = Boolean(profile.ticket_office);
   $("#ticket-smart").checked = Boolean(profile.ticket_smart);
   $("#ticket-travel").checked = Boolean(profile.ticket_travel);
+  $("#meal-voucher-month-offset").value = String(applicability.meal_voucher_month_offset);
   const contract = normalizeFamilySettings(profile.family_settings).contract_settings;
   const selectedRule = $(`input[name="sunday-holiday-rule"][value="${contract.sunday_holiday_rule || "none"}"]`);
   if (selectedRule) selectedRule.checked = true;
@@ -4921,12 +5019,12 @@ function bindEvents() {
       const projectIds = allocationSelectedProjectIds();
       const existing = allocationsForDate(date);
       const existingByProject = new Map(existing.map((item) => [item.project_id, item]));
-      const manualHours = Object.fromEntries(state.allocationManualHours);
+      const manualDurations = Object.fromEntries(state.allocationManualHours);
       const durations = buildAllocationDurations({
         mode: allocationMethod(),
         projectIds,
         workedMinutes: workedMinutesForDate(date),
-        manualHours
+        manualDurations
       });
       const note = $("#allocation-note").value.trim();
       const method = allocationMethod();
@@ -5298,6 +5396,7 @@ function bindEvents() {
       show_annual_table: $("#summary-show-annual-table").checked
     };
     familySettings.automatic_break_time = normalizeClockTime($("#automatic-break-time").value);
+    familySettings.meal_voucher_month_offset = clampInt($("#meal-voucher-month-offset").value, 0, 12, 2);
     familySettings.projects_enabled = $("#projects-enabled").checked;
     familySettings.default_project_id = familySettings.projects_enabled && $("#default-project").value
       ? $("#default-project").value

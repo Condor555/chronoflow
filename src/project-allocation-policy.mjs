@@ -32,18 +32,44 @@ export function hoursToMinutes(value) {
   return Math.round(hours * MINUTES_PER_HOUR);
 }
 
+export function manualDurationMinutes(hoursValue, minutesValue) {
+  const hours = Number(hoursValue ?? 0);
+  const minutes = Number(minutesValue ?? 0);
+  if (!Number.isInteger(hours) || hours < 0 || hours > 24) {
+    throw new Error("Le ore di ogni commessa devono essere comprese tra 0 e 24.");
+  }
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
+    throw new Error("I minuti di ogni commessa devono essere compresi tra 0 e 59.");
+  }
+  const total = hours * MINUTES_PER_HOUR + minutes;
+  if (total <= 0 || total > 24 * MINUTES_PER_HOUR) {
+    throw new Error("La durata di ogni commessa deve essere maggiore di 0 e non superiore a 24 ore.");
+  }
+  return total;
+}
+
+export function minutesToManualDuration(minutes) {
+  const numeric = Math.max(0, Math.round(Number(minutes) || 0));
+  return {
+    hours: Math.floor(numeric / MINUTES_PER_HOUR),
+    minutes: numeric % MINUTES_PER_HOUR
+  };
+}
+
 export function minutesToHoursInput(minutes) {
   const numeric = Math.max(0, Number(minutes) || 0);
   return numeric ? String(Math.round((numeric / MINUTES_PER_HOUR) * 100) / 100) : "";
 }
 
-export function buildAllocationDurations({ mode, projectIds, workedMinutes, manualHours = {} }) {
+export function buildAllocationDurations({ mode, projectIds, workedMinutes, manualHours = {}, manualDurations = {} }) {
   const uniqueProjectIds = [...new Set((projectIds || []).filter(Boolean))];
   if (!uniqueProjectIds.length) throw new Error("Seleziona almeno una commessa.");
   if (mode === "hours") {
     return uniqueProjectIds.map((projectId) => ({
       projectId,
-      durationMinutes: hoursToMinutes(manualHours[projectId])
+      durationMinutes: manualDurations[projectId]
+        ? manualDurationMinutes(manualDurations[projectId].hours, manualDurations[projectId].minutes)
+        : hoursToMinutes(manualHours[projectId])
     }));
   }
   const durations = splitEvenMinutes(workedMinutes, uniqueProjectIds.length);

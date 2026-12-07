@@ -575,13 +575,15 @@ export function workbookMonthlySummary({
   competenceDays = days,
   profile = {},
   localHoliday = null,
-  targetMinutes = 456
+  targetMinutes = 456,
+  mealVoucherMonthOffset = 2
 } = {}) {
   const selectedYear = Number(year);
   const selectedMonth = Number(month);
+  const normalizedMealVoucherMonthOffset = clampInt(mealVoucherMonthOffset, 0, 12, 2);
   const prefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, "0")}`;
   const monthDays = days.filter((day) => String(day.work_date || "").startsWith(prefix));
-  const sourceDate = new Date(selectedYear, selectedMonth - 2, 1, 12);
+  const sourceDate = new Date(selectedYear, selectedMonth - normalizedMealVoucherMonthOffset, 1, 12);
   const sourcePrefix = `${sourceDate.getFullYear()}-${String(sourceDate.getMonth() + 1).padStart(2, "0")}`;
   const sourceDays = competenceDays.filter((day) => String(day.work_date || "").startsWith(sourcePrefix));
   const theoretical = theoreticalWorkdays(selectedYear, selectedMonth, localHoliday);
@@ -620,7 +622,7 @@ export function workbookMonthlySummary({
     const baseline = baselineTicketForDay({ ...day, ticket_override: null });
     return baseline && !ticketForDay(profile, day);
   }).length;
-  const competenceAvailable = !(selectedYear === 2026 && selectedMonth <= 1);
+  const competenceAvailable = !(selectedYear === 2026 && selectedMonth - normalizedMealVoucherMonthOffset < 0);
   const competenceTheoretical = selectedYear === 2026 ? theoretical : sourceTheoretical;
   const mealVouchers = competenceAvailable
     ? Math.max(0, competenceTheoretical - sourceExcluded - sourceNegativeAdjustments)
@@ -650,6 +652,7 @@ export function workbookMonthlySummary({
     mealVouchersEarned,
     mealVoucherEarnedAdjustments: mealVouchersEarned - mealVouchersEarnedBase,
     mealVouchers,
+    mealVoucherMonthOffset: normalizedMealVoucherMonthOffset,
     mealVoucherCompetenceAdjustments: -sourceNegativeAdjustments,
     mealVoucherSourceYear: sourceDate.getFullYear(),
     mealVoucherSourceMonth: sourceDate.getMonth(),
